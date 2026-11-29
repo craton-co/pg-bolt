@@ -16,6 +16,8 @@ dnf install -y -q --allowerasing \
     gcc gcc-c++ clang clang-devel openssl-devel pkgconfig \
     rpm-build git curl make \
     "https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm"
+# CUDA base image is pinned to Rocky 9.5, whose minor-version PGDG URLs 404; use major version (rhel-9-x86_64).
+sed -i 's/\$releasever_major\.\$releasever_minor/\$releasever_major/g' /etc/yum.repos.d/pgdg-redhat-all.repo
 dnf -qy module disable postgresql || true
 dnf install -y -q --allowerasing "postgresql${PG_MAJOR}-server" "postgresql${PG_MAJOR}-devel"
 
