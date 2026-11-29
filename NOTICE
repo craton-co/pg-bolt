@@ -14,7 +14,7 @@ Third-Party Dependencies and Licensing Notice
 Compiled artifacts and combined distributions of `pg_bolt` link against the
 following upstream projects:
 
-* Craton Bolt (`craton-bolt` 0.12.0)
+* Craton Bolt (`craton-bolt` 0.13.0)
   Copyright 2025-2026 Craton Software Company (https://craton.com.ar)
   Licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only).
   Note: When building and distributing combined binaries (`pg_bolt.so` /

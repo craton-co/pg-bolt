@@ -226,7 +226,7 @@ pub struct SessionTxFrame {
 /// Serde serialization adapter for `craton_bolt::PoolStats`.
 ///
 /// **Upstream Ergonomics Note (W1-A-005)**:
-/// In `craton-bolt` 0.12.0, `PoolStats` does not derive `serde::Serialize` / `serde::Deserialize`
+/// In `craton-bolt` 0.13.0, `PoolStats` does not derive `serde::Serialize` / `serde::Deserialize`
 /// directly, requiring downstream callers to proxy through a representative struct.
 /// This module provides a lossless serialization bridge for `BoltRuntimeStatus`.
 /// When upstream PR for W1-A-005 merges optional serde derives into `craton-bolt`,
@@ -283,7 +283,7 @@ pub struct BoltRuntimeStatus {
 /// `MemTableProvider` wrapper exposing PostgreSQL-compatible `SqlSemantics::Standard`.
 ///
 /// **Upstream Ergonomics Note (W1-A-005)**:
-/// `MemTableProvider::set_sql_semantics` is `pub(crate)` in `craton-bolt` 0.12.0 (`sql_frontend.rs`),
+/// `MemTableProvider::set_sql_semantics` is `pub(crate)` in `craton-bolt` 0.13.0 (`sql_frontend.rs`),
 /// preventing external crates from setting `SqlSemantics::Standard` on a standalone `MemTableProvider`.
 /// `StandardTableProvider` delegates all table and schema queries to the inner `MemTableProvider`
 /// while explicitly overriding `TableProvider::sql_semantics` to return `SqlSemantics::Standard`.

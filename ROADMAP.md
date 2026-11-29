@@ -9,7 +9,7 @@
 - [x] `pgrx` 0.19 extension skeleton with `pg15`–`pg18` and `cuda` / `cuda-stub` feature gates
 - [x] `bolt.*` SQL surface and `pg_bolt.*` GUCs
 - [x] Arrow bridge (incl. `BYTEA`/`TIME`/`UUID`, inline `PGLZ` decompression, `attisdropped`/`attmissingval`/`LP_REDIRECT`), bounded SPI extraction, and parallel MVCC visibility filter (`pg_xact`/`pg_multixact`/`suboverflowed`)
-- [x] Fork-safe `BoltSessionRuntime` with LRU VRAM budgeting and `craton-bolt` `0.12.0` execution
+- [x] Fork-safe `BoltSessionRuntime` with LRU VRAM budgeting and `craton-bolt` `0.13.0` execution
 - [x] `SqlInspector` AST eligibility analysis, `ORDER BY` null-ordering + 3-part `schema.table.col` rewrite, and `CustomScan` lifecycle with `orig_plan` CPU fallback & per-tuple `MemoryContext`
 - [x] `pg_hooks` transaction/executor DML invalidation hooks (`XactCallback`, `SubXactCallback`, `RelcacheCallback`) + worker `SetTableDirty` / `ExplainSql` IPC parity
 - [x] `SharedMemoryArena` ring buffer + `BoltBgWorker` command loop with chunked IPC request & large `ExecuteSql` response streaming, `pg_shmem` control hooks, and `MinimalTuple` extended/view/`Dictionary<Int64, Utf8>` support

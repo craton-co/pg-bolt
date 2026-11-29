@@ -25,7 +25,7 @@ All notable changes to `pg_bolt` are documented in this file.
   - Evaluates `t_xmin`/`t_xmax`/hints, `VisibilityMap` bitmaps, `pg_xact`/CLOG wraparound horizons with 32-bit wrap-safe `xid_precedes` arithmetic, `pg_multixact` member resolution, and `suboverflowed` / own-XID subtransactions.
   - Transactional savepoint rollback hierarchy (`SessionTxFrame`): rolls back staged cached table mutations and restores clean dirty flags on `XACT_EVENT_ABORT` and `SUBXACT_EVENT_ABORT_SUB`.
   - Automatic dirty cache query rejection and SPI delta auto-refresh via `bolt.sync_delta`.
-- **Session runtime & VRAM budget manager**: Enforces PostgreSQL postmaster-vs-backend fork safety (`ForkHazard`), LRU cache eviction under `pg_bolt.max_vram_mb`, dynamic reconfigure memory tracking, `SqlSemantics::Standard` compatibility wrapping `craton-bolt` `0.12.0`, and `api::explain_sql` parity across `pg_bolt.use_bgworker` modes.
+- **Session runtime & VRAM budget manager**: Enforces PostgreSQL postmaster-vs-backend fork safety (`ForkHazard`), LRU cache eviction under `pg_bolt.max_vram_mb`, dynamic reconfigure memory tracking, `SqlSemantics::Standard` compatibility wrapping `craton-bolt` `0.13.0`, and `api::explain_sql` parity across `pg_bolt.use_bgworker` modes.
 - **SQL eligibility analyzer & `CustomScan` hook**:
   - Inspects SQL ASTs (`sqlparser` 0.52), validates relation OIDs and schema namespaces against `CachedTableMeta`, rejecting views, partitioned roots, foreign tables, and parameterized `$1..$N` queries.
   - Filters `resjunk` columns for unprojected `ORDER BY` targets and installs `CustomPath` hooks.

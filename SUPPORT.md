@@ -5,7 +5,7 @@
 ## Community Support
 
 - **Bug reports & feature requests**: Open an issue on [GitHub Issues](https://github.com/craton-co/pg-bolt/issues) including:
-  - `pg_bolt` commit SHA and `craton-bolt` version (`0.12.0`)
+  - `pg_bolt` commit SHA and `craton-bolt` version (`0.13.0`)
   - PostgreSQL major version (`15`–`18`) and `pgrx` build features (`cuda` vs `cuda-stub`)
   - GPU model, NVIDIA driver version, and CUDA Toolkit version (or CPU-only for `cuda-stub`)
   - `SELECT bolt.status();` output and relevant PostgreSQL server log lines

@@ -2,7 +2,7 @@
 
 # Architecture
 
-`pg_bolt` bridges PostgreSQL's backend C/SQL runtime (`pgrx` 0.19) to [`craton-bolt`](https://github.com/craton-co/bolt) (`0.12.0`), an Apache Arrow-native analytical query engine with runtime NVRTC PTX JIT compilation.
+`pg_bolt` bridges PostgreSQL's backend C/SQL runtime (`pgrx` 0.19) to [`craton-bolt`](https://github.com/craton-co/bolt) (`0.13.0`), an Apache Arrow-native analytical query engine with runtime NVRTC PTX JIT compilation.
 
 ## Module Overview
 

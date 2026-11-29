@@ -7,7 +7,7 @@ Thank you for your interest in contributing to `pg_bolt`.
 ## Development Prerequisites
 
 - **Rust**: `>= 1.85.0` (edition `2021`, matching `Cargo.toml`) with `clippy` and `rustfmt`
-- **Sibling `craton-bolt` checkout**: `Cargo.toml` references `craton-bolt = { path = "../bolt", version = "0.12.0" }`, so clone `bolt` alongside `pg_bolt` in the same parent directory:
+- **Sibling `craton-bolt` checkout**: `Cargo.toml` references `craton-bolt = { path = "../bolt", version = "0.13.0" }`, so clone `bolt` alongside `pg_bolt` in the same parent directory:
   ```text
   workspace/
   ├── bolt/

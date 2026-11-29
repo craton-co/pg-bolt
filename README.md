@@ -2,7 +2,7 @@
 
 # pg_bolt
 
-PostgreSQL extension (`pgrx` 0.19) for GPU-accelerated analytical SQL via [`craton-bolt`](https://github.com/craton-co/bolt) (`0.12.0`).
+PostgreSQL extension (`pgrx` 0.19) for GPU-accelerated analytical SQL via [`craton-bolt`](https://github.com/craton-co/bolt) (`0.13.0`).
 
 `pg_bolt` caches PostgreSQL relations as Apache Arrow `RecordBatch` snapshots, maintains an explicit VRAM cache with LRU eviction, analyzes incoming SQL queries for GPU or Hybrid execution eligibility, and exposes both explicit `bolt.*` SQL entry points and a PostgreSQL `CustomScan` planner hook.
 
@@ -89,4 +89,4 @@ See [docs/SQL_API.md](docs/SQL_API.md) and [docs/CONFIGURATION.md](docs/CONFIGUR
 ## Licensing
 
 - **Source code in this repository**: Licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE)).
-- **Compiled binaries & combined distributions**: `pg_bolt` depends on `craton-bolt` (`0.12.0`), which is licensed under **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. When distributing compiled `pg_bolt.so` / `pg_bolt.dll` binaries or images linking `craton-bolt`, the terms of **`AGPL-3.0-only`** govern the combined work unless a separate commercial license has been obtained from **Craton Software Company** (`https://craton.com.ar`, `opensource@craton.com.ar`). See [NOTICE](NOTICE) for full third-party notices.
+- **Compiled binaries & combined distributions**: `pg_bolt` depends on `craton-bolt` (`0.13.0`), which is licensed under **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. When distributing compiled `pg_bolt.so` / `pg_bolt.dll` binaries or images linking `craton-bolt`, the terms of **`AGPL-3.0-only`** govern the combined work unless a separate commercial license has been obtained from **Craton Software Company** (`https://craton.com.ar`, `opensource@craton.com.ar`). See [NOTICE](NOTICE) for full third-party notices.
