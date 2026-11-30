@@ -166,6 +166,61 @@ pub mod api {
         Ok((alias, format!("SELECT * FROM {quoted}")))
     }
 
+    const LOAD_STREAM_TARGET_BYTES: usize = 64 * 1024 * 1024;
+
+    fn send_batch_sliced(
+        client: &BgWorkerClient,
+        pg_relation: &str,
+        alias: &str,
+        batch: &RecordBatch,
+        replace: bool,
+    ) -> PgBoltResult<()> {
+        send_batch_sliced_with_limit(
+            client,
+            pg_relation,
+            alias,
+            batch,
+            replace,
+            LOAD_STREAM_TARGET_BYTES,
+        )
+    }
+
+    fn send_batch_sliced_with_limit(
+        client: &BgWorkerClient,
+        pg_relation: &str,
+        alias: &str,
+        batch: &RecordBatch,
+        replace: bool,
+        target_bytes: usize,
+    ) -> PgBoltResult<()> {
+        let total_rows = batch.num_rows();
+        let mem_bytes = batch.get_array_memory_size();
+        if total_rows <= 1 || mem_bytes <= target_bytes {
+            if replace {
+                let _ = client.load_batch_chunked(pg_relation, alias, batch)?;
+            } else {
+                let _ = client.append_delta_chunked(alias, batch)?;
+            }
+            return Ok(());
+        }
+
+        let rows_per_slice = ((total_rows as u128 * target_bytes as u128)
+            / mem_bytes.max(1) as u128)
+            .max(1) as usize;
+        let mut offset = 0usize;
+        while offset < total_rows {
+            let len = (total_rows - offset).min(rows_per_slice);
+            let slice = batch.slice(offset, len);
+            if replace && offset == 0 {
+                let _ = client.load_batch_chunked(pg_relation, alias, &slice)?;
+            } else {
+                let _ = client.append_delta_chunked(alias, &slice)?;
+            }
+            offset += len;
+        }
+        Ok(())
+    }
+
     /// Registers or atomically refreshes a table snapshot in the active Bolt runtime (BGWorker or session).
     pub fn load_batch(
         pg_relation: &str,
@@ -189,7 +244,7 @@ pub mod api {
 
         let meta = if use_bgworker_backend() {
             let client = shared_bgworker_client()?;
-            let _ack = client.load_batch_chunked(pg_relation.trim(), alias, &batch)?;
+            send_batch_sliced(&client, pg_relation.trim(), alias, &batch, true)?;
             find_client_table(&client, alias)?
         } else {
             with_bolt_runtime(|rt| rt.register_batch(pg_relation.trim(), alias, batch))?
@@ -237,7 +292,7 @@ pub mod api {
 
         let meta = if use_bgworker_backend() {
             let client = shared_bgworker_client()?;
-            let _ack = client.append_delta_chunked(trimmed, &delta)?;
+            send_batch_sliced(&client, trimmed, trimmed, &delta, false)?;
             find_client_table(&client, trimmed)?
         } else {
             with_bolt_runtime(|rt| rt.append_delta_batch(trimmed, delta))?
@@ -396,6 +451,28 @@ pub mod api {
             let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int32, false)]));
             let vals: Vec<i32> = (0..n as i32).collect();
             RecordBatch::try_new(schema, vec![Arc::new(Int32Array::from(vals))]).unwrap()
+        }
+
+        #[test]
+        fn send_batch_sliced_streams_large_batches_into_worker() {
+            let _lock = test_process_lock();
+            shutdown_shared_bgworker();
+            with_test_config(BoltConfig::default(), || {
+                let client = shared_bgworker_client().expect("worker");
+                let batch = make_batch(500);
+                // 500 * 4B = 2000B -> 512B target streams across multiple slices.
+                send_batch_sliced_with_limit(&client, "public.t", "t", &batch, true, 512)
+                    .expect("sliced load");
+                let meta = find_client_table(&client, "t").expect("meta");
+                assert_eq!(meta.num_rows, 500);
+                // Appending another sliced delta accumulates cleanly.
+                send_batch_sliced_with_limit(&client, "t", "t", &batch, false, 512)
+                    .expect("sliced append");
+                let meta2 = find_client_table(&client, "t").expect("meta2");
+                assert_eq!(meta2.num_rows, 1000);
+                let _ = client.evict_table("t");
+            });
+            shutdown_shared_bgworker();
         }
 
         #[test]
