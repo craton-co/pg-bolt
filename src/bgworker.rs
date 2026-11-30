@@ -1078,6 +1078,23 @@ pub fn shared_bgworker_client() -> PgBoltResult<BgWorkerClient> {
     }
 
     let cfg = current_config();
+    #[cfg(feature = "pgrx")]
+    let worker = if crate::ipc::is_shmem_initialized() {
+        // The PostgreSQL background worker owns the sole CUDA runtime and polls pg_shmem;
+        // backends only need a lightweight client handle without spawning a local Engine.
+        let arena = Arc::new(SharedMemoryArena::new(IpcRingConfig {
+            num_slots: 2,
+            slot_bytes: cfg.ipc_slot_bytes,
+        })?);
+        BoltBgWorker {
+            arena,
+            handle: None,
+            default_timeout: default_client_timeout(cfg.statement_timeout_ms),
+        }
+    } else {
+        BoltBgWorker::start(cfg)?
+    };
+    #[cfg(not(feature = "pgrx"))]
     let worker = BoltBgWorker::start(cfg)?;
     let client = worker.client();
     *guard = Some(SharedBgWorkerState {
@@ -1181,8 +1198,13 @@ pub extern "C-unwind" fn pg_bolt_bgworker_main(_arg: pgrx::pg_sys::Datum) {
             );
         }
 
+        let arena_poll_wait = if crate::ipc::is_shmem_initialized() {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(1)
+        };
         while let Some((req_id, cmd, cancel_flag)) =
-            arena.recv_request_with_cancel(Duration::from_millis(1))
+            arena.recv_request_with_cancel(arena_poll_wait)
         {
             let should_stop = step_command(
                 &arena,
