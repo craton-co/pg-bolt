@@ -3141,7 +3141,14 @@ pub mod pg_shmem {
 
         let encoded = cmd.encode_wire(slot_bytes)?;
 
-        let mut dsm = PgDsmSegment::create(slot_bytes)?;
+        thread_local! {
+            static CACHED_BACKEND_DSM: std::cell::RefCell<Option<PgDsmSegment>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        let mut dsm = CACHED_BACKEND_DSM
+            .with(|cell| cell.borrow_mut().take())
+            .filter(|seg| seg.size() >= slot_bytes)
+            .map_or_else(|| PgDsmSegment::create(slot_bytes), Ok)?;
         dsm.write_payload(&encoded)?;
         let dsm_handle = dsm.handle();
 
@@ -3209,6 +3216,9 @@ pub mod pg_shmem {
                 let resp_len = slot.payload_len.load(Ordering::Acquire) as usize;
                 let resp_bytes = dsm.read_payload(resp_len)?;
                 slot.reset();
+                CACHED_BACKEND_DSM.with(|cell| {
+                    *cell.borrow_mut() = Some(dsm);
+                });
                 return IpcResponse::decode_wire(&resp_bytes);
             }
 
