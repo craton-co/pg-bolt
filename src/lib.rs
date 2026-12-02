@@ -355,7 +355,7 @@ pub mod api {
             crate::runtime::effective_timeout_with_pg(current_config().statement_timeout_ms);
 
         #[cfg(feature = "pgrx")]
-        {
+        if !use_bgworker_backend() {
             let current_tables = tables()?;
             for t in current_tables {
                 if t.dirty && super::sql_references_table(sql, &t.bolt_name) {
