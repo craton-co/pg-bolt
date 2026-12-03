@@ -1140,7 +1140,8 @@ mod pg_hooks {
         }
         let (alias, extract_sql) =
             api::prepare_extract(&entry.meta.pg_relation, Some(&entry.meta.bolt_name))?;
-        let batch = crate::arrow_bridge::extract_relation_to_arrow(&extract_sql)?;
+        let batch =
+            crate::arrow_bridge::extract_relation_for_oid_to_arrow(&extract_sql, entry.pg_oid)?;
         let schema = batch.schema();
         let meta = api::load_batch(&entry.meta.pg_relation, Some(&alias), batch)?;
         on_table_loaded(meta, schema, entry.pg_oid);
@@ -1609,7 +1610,8 @@ mod bolt {
 
     use crate::api;
     use crate::arrow_bridge::{
-        extract_relation_to_arrow, record_batch_to_json_rows, record_batch_to_pgrx_jsonb,
+        extract_relation_for_oid_to_arrow, extract_relation_to_arrow, record_batch_to_json_rows,
+        record_batch_to_pgrx_jsonb,
     };
     use crate::error::PgBoltError;
     use crate::pg_hooks;
@@ -1637,7 +1639,7 @@ mod bolt {
         pg_hooks::reconcile_pending_invalidations();
         let (alias, extract_sql) = api::prepare_extract(pg_relation, bolt_alias)?;
         let rel_oid = pg_hooks::resolve_relation_oid(pg_relation);
-        let batch = extract_relation_to_arrow(&extract_sql)?;
+        let batch = extract_relation_for_oid_to_arrow(&extract_sql, rel_oid)?;
         let schema = batch.schema();
         let meta = api::load_batch(pg_relation, Some(&alias), batch)?;
         pg_hooks::on_table_loaded(meta.clone(), schema, rel_oid);
@@ -1670,7 +1672,7 @@ mod bolt {
         let (alias, extract_sql) = api::prepare_extract(pg_relation, bolt_alias)?;
         let rel_oid = pg_hooks::resolve_relation_oid(pg_relation);
         if pg_hooks::is_table_dirty(&alias) {
-            let batch = extract_relation_to_arrow(&extract_sql)?;
+            let batch = extract_relation_for_oid_to_arrow(&extract_sql, rel_oid)?;
             let schema = batch.schema();
             let meta = api::load_batch(pg_relation, Some(&alias), batch)?;
             pg_hooks::on_table_loaded(meta.clone(), schema, rel_oid);
@@ -1684,7 +1686,7 @@ mod bolt {
 
         let mut loaded_schema = None;
         let meta = api::cache_batch_if_needed(pg_relation, Some(&alias), |sql| {
-            let batch = extract_relation_to_arrow(sql)?;
+            let batch = extract_relation_for_oid_to_arrow(sql, rel_oid)?;
             loaded_schema = Some(batch.schema());
             Ok(batch)
         })?;

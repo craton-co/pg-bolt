@@ -750,14 +750,18 @@ fn dispatch_command(
 
             #[cfg(feature = "pgrx")]
             struct QueryCancelWatcherGuard {
-                done: Arc<AtomicBool>,
+                done: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
                 handle: Option<std::thread::JoinHandle<()>>,
             }
 
             #[cfg(feature = "pgrx")]
             impl Drop for QueryCancelWatcherGuard {
                 fn drop(&mut self) {
-                    self.done.store(true, Ordering::Release);
+                    let (lock, cvar) = &*self.done;
+                    if let Ok(mut finished) = lock.lock() {
+                        *finished = true;
+                        cvar.notify_all();
+                    }
                     if let Some(h) = self.handle.take() {
                         let _ = h.join();
                     }
@@ -770,10 +774,12 @@ fn dispatch_command(
             #[cfg(feature = "pgrx")]
             let _watcher_guard = cancel_flag.as_ref().map(|flag| {
                 let flag = Arc::clone(flag);
-                let done = Arc::new(AtomicBool::new(false));
+                let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
                 let done_clone = Arc::clone(&done);
                 let handle = std::thread::spawn(move || {
-                    while !done_clone.load(Ordering::Acquire) {
+                    let (lock, cvar) = &*done_clone;
+                    let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*finished {
                         if flag.load(Ordering::Acquire) {
                             unsafe {
                                 std::ptr::write_volatile(
@@ -783,7 +789,10 @@ fn dispatch_command(
                             }
                             break;
                         }
-                        std::thread::sleep(Duration::from_millis(10));
+                        let wait = cvar
+                            .wait_timeout(finished, Duration::from_millis(10))
+                            .unwrap_or_else(|e| e.into_inner());
+                        finished = wait.0;
                     }
                 });
                 QueryCancelWatcherGuard {
