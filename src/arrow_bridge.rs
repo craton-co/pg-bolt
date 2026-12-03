@@ -1558,7 +1558,7 @@ pub fn extract_relation_to_arrow_batches(
             let meta = PgColumnMeta {
                 name,
                 type_oid: attr.atttypid.to_u32(),
-                nullable: true,
+                nullable: !attr.attnotnull,
             };
             col_specs.push(PgColumnSpec::from_meta(meta).with_typmod(attr.atttypmod));
             attnums.push(fnumber);
@@ -1745,6 +1745,74 @@ pub fn extract_relation_to_arrow(relation_sql: &str) -> PgBoltResult<RecordBatch
             })
         }
     }
+}
+
+/// Tightens Arrow schema `nullable` flags to `false` for columns marked `NOT NULL` when no nulls exist.
+pub fn tighten_non_nullable_fields(
+    batch: RecordBatch,
+    not_null_flags: &[bool],
+) -> PgBoltResult<RecordBatch> {
+    let schema = batch.schema();
+    if not_null_flags.len() != schema.fields().len() {
+        return Ok(batch);
+    }
+    let mut changed = false;
+    let fields: Vec<Field> = schema
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(idx, f)| {
+            if not_null_flags[idx] && f.is_nullable() && batch.column(idx).null_count() == 0 {
+                changed = true;
+                Field::new(f.name(), f.data_type().clone(), false)
+                    .with_metadata(f.metadata().clone())
+            } else {
+                f.as_ref().clone()
+            }
+        })
+        .collect();
+    if !changed {
+        return Ok(batch);
+    }
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), batch.columns().to_vec())
+        .map_err(|e| PgBoltError::Bridge(format!("failed to tighten NOT NULL Arrow schema: {e}")))
+}
+
+/// Extracts `relation_sql` via SPI and preserves PostgreSQL `attnotnull` on `rel_oid` columns.
+#[cfg(feature = "pgrx")]
+pub fn extract_relation_for_oid_to_arrow(
+    relation_sql: &str,
+    rel_oid: Option<pgrx::pg_sys::Oid>,
+) -> PgBoltResult<RecordBatch> {
+    let batch = extract_relation_to_arrow(relation_sql)?;
+    let Some(oid) = rel_oid else {
+        return Ok(batch);
+    };
+    if oid == pgrx::pg_sys::InvalidOid {
+        return Ok(batch);
+    }
+    let not_null_flags = unsafe {
+        let rel = pgrx::pg_sys::relation_open(
+            oid,
+            pgrx::pg_sys::AccessShareLock as pgrx::pg_sys::LOCKMODE,
+        );
+        if rel.is_null() {
+            return Ok(batch);
+        }
+        let tupdesc = (*rel).rd_att;
+        let flags = if !tupdesc.is_null() && (*tupdesc).natts >= 0 {
+            tuple_desc_attrs(tupdesc, (*tupdesc).natts as usize)
+                .iter()
+                .filter(|a| !a.attisdropped)
+                .map(|a| a.attnotnull)
+                .collect::<Vec<bool>>()
+        } else {
+            Vec::new()
+        };
+        pgrx::pg_sys::relation_close(rel, pgrx::pg_sys::AccessShareLock as pgrx::pg_sys::LOCKMODE);
+        flags
+    };
+    tighten_non_nullable_fields(batch, &not_null_flags)
 }
 
 /// Streams `relation_sql` via bounded PostgreSQL `SPI` cursor chunks of size `chunk_rows`.
@@ -7084,5 +7152,24 @@ mod tests {
         assert_eq!(res.value(0), "bp_padded");
         assert_eq!(res.value(1), "no_pad");
         assert_eq!(res.value(2), "");
+    }
+
+    #[test]
+    fn tighten_non_nullable_fields_updates_only_null_free_not_null_cols() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Float64, true),
+            Field::new("b", DataType::Float64, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![Some(1.0), Some(2.0)])),
+                Arc::new(Float64Array::from(vec![Some(3.0), None])),
+            ],
+        )
+        .unwrap();
+        let out = tighten_non_nullable_fields(batch, &[true, true]).unwrap();
+        assert!(!out.schema().field(0).is_nullable());
+        assert!(out.schema().field(1).is_nullable());
     }
 }

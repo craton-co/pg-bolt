@@ -1423,11 +1423,33 @@ impl BoltSessionRuntime {
             ))
         })?;
 
+        let mut delta = delta;
         if let Some(expected_schema) = self.table_schemas.get(bolt_name) {
             if delta.schema() != *expected_schema {
-                return Err(PgBoltError::Bridge(format!(
-                    "delta batch schema mismatch for table `{bolt_name}`"
-                )));
+                let compatible = delta.schema().fields().len() == expected_schema.fields().len()
+                    && delta
+                        .schema()
+                        .fields()
+                        .iter()
+                        .zip(expected_schema.fields().iter())
+                        .enumerate()
+                        .all(|(i, (df, ef))| {
+                            df.name() == ef.name()
+                                && df.data_type() == ef.data_type()
+                                && (ef.is_nullable() || delta.column(i).null_count() == 0)
+                        });
+                if compatible {
+                    delta = RecordBatch::try_new(expected_schema.clone(), delta.columns().to_vec())
+                        .map_err(|e| {
+                            PgBoltError::Bridge(format!(
+                                "delta batch schema alignment failed for `{bolt_name}`: {e}"
+                            ))
+                        })?;
+                } else {
+                    return Err(PgBoltError::Bridge(format!(
+                        "delta batch schema mismatch for table `{bolt_name}`"
+                    )));
+                }
             }
         }
 
