@@ -1212,8 +1212,7 @@ pub extern "C-unwind" fn pg_bolt_bgworker_main(_arg: pgrx::pg_sys::Datum) {
         } else {
             Duration::from_millis(1)
         };
-        while let Some((req_id, cmd, cancel_flag)) =
-            arena.recv_request_with_cancel(arena_poll_wait)
+        while let Some((req_id, cmd, cancel_flag)) = arena.recv_request_with_cancel(arena_poll_wait)
         {
             let should_stop = step_command(
                 &arena,
