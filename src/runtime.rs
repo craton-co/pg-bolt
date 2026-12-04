@@ -200,6 +200,8 @@ pub struct CachedTableMeta {
     pub loaded_at_ms: u128,
     pub last_accessed_seq: u64,
     pub dirty: bool,
+    #[serde(default)]
+    pub arrow_schema_ipc: Vec<u8>,
 }
 
 /// Result of a Bolt SQL query execution.
@@ -321,6 +323,14 @@ impl TableProvider for StandardTableProvider {
     fn sql_semantics(&self) -> SqlSemantics {
         SqlSemantics::Standard
     }
+}
+
+fn encode_schema_ipc(schema: &arrow_schema::Schema) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if let Ok(mut w) = arrow_ipc::writer::StreamWriter::try_new(&mut buf, schema) {
+        let _ = w.finish();
+    }
+    buf
 }
 
 fn arrow_schema_to_bolt(schema: &SchemaRef) -> PgBoltResult<BoltSchema> {
@@ -1393,6 +1403,7 @@ impl BoltSessionRuntime {
             loaded_at_ms: self.boot_epoch.elapsed().as_millis(),
             last_accessed_seq: seq,
             dirty: false,
+            arrow_schema_ipc: encode_schema_ipc(schema.as_ref()),
         };
         self.cached_tables
             .insert(bolt_name.to_string(), meta.clone());

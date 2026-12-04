@@ -2434,6 +2434,35 @@ unsafe fn validate_rtable_relations(
     }
 
     let mut catalog = PLANNER_CATALOG.write();
+    if catalog.metas.is_empty()
+        && crate::guc::current_config().use_bgworker
+        && crate::ipc::is_shmem_initialized()
+    {
+        drop(catalog);
+        if let Ok(client) = crate::bgworker::shared_bgworker_client() {
+            if let Ok(json) = client.tables_json() {
+                if let Ok(metas) = serde_json::from_str::<Vec<CachedTableMeta>>(&json) {
+                    let epoch = bump_catalog_epoch();
+                    let mut cat = PLANNER_CATALOG.write();
+                    for meta in metas {
+                        if !meta.arrow_schema_ipc.is_empty() {
+                            if let Ok(reader) = arrow_ipc::reader::StreamReader::try_new(
+                                std::io::Cursor::new(&meta.arrow_schema_ipc),
+                                None,
+                            ) {
+                                let schema = reader.schema();
+                                let key = meta.bolt_name.clone();
+                                cat.metas.insert(key.clone(), meta);
+                                cat.schemas.insert(key.clone(), schema);
+                                cat.registered_epochs.insert(key, epoch);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catalog = PLANNER_CATALOG.write();
+    }
     if catalog.metas.is_empty() {
         return None;
     }
@@ -2534,11 +2563,55 @@ unsafe fn extract_statement_sql(
         full
     };
     let trimmed = slice.trim().trim_end_matches(';').trim();
+    let trimmed = strip_explain_prefix(trimmed);
     if trimmed.is_empty() {
         None
     } else {
         Some(trimmed.to_string())
     }
+}
+
+#[cfg_attr(not(feature = "pgrx"), allow(dead_code))]
+fn strip_explain_prefix(sql: &str) -> &str {
+    let bytes = sql.as_bytes();
+    if bytes.len() < 8
+        || !bytes[..7].eq_ignore_ascii_case(b"EXPLAIN")
+        || !bytes[7].is_ascii_whitespace()
+    {
+        return sql;
+    }
+    let mut rest = sql[7..].trim_start();
+    if rest.starts_with('(') {
+        let mut depth = 0usize;
+        let mut end = None;
+        for (idx, ch) in rest.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = Some(idx + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(pos) = end else {
+            return sql;
+        };
+        rest = rest[pos..].trim_start();
+    } else {
+        for kw in ["ANALYZE", "ANALYSE", "VERBOSE"] {
+            if rest.len() > kw.len()
+                && rest[..kw.len()].eq_ignore_ascii_case(kw)
+                && rest.as_bytes()[kw.len()].is_ascii_whitespace()
+            {
+                rest = rest[kw.len()..].trim_start();
+            }
+        }
+    }
+    rest
 }
 
 #[cfg(feature = "pgrx")]
@@ -2761,6 +2834,8 @@ unsafe extern "C-unwind" fn pg_bolt_planner_hook(
     }
 
     let is_scroll_cursor = (cursor_options & (pg_sys::CURSOR_OPT_SCROLL as std::ffi::c_int)) != 0;
+    // PostgreSQL parallel Gather/Finalize Aggregate plans populate `paramExecTypes` even for
+    // plain queries; subplans are already guarded by `hasSubLinks` and `planned.subplans`.
     if is_scroll_cursor
         || (*parse).commandType != pg_sys::CmdType::CMD_SELECT
         || !(*parse).utilityStmt.is_null()
@@ -2770,7 +2845,6 @@ unsafe extern "C-unwind" fn pg_bolt_planner_hook(
         || (*parse).hasTargetSRFs
         || !(*parse).rowMarks.is_null()
         || !(*planned).subplans.is_null()
-        || !(*planned).paramExecTypes.is_null()
     {
         return planned;
     }
@@ -2840,6 +2914,7 @@ mod tests {
             loaded_at_ms: 1,
             last_accessed_seq: 1,
             dirty,
+            arrow_schema_ipc: Vec::new(),
         }
     }
 
@@ -3568,5 +3643,26 @@ mod tests {
         let unquoted_ident = Ident::new("group");
         let preserved = preserved_alias_ident(&unquoted_ident);
         assert!(preserved.quote_style.is_some());
+    }
+
+    #[test]
+    fn strip_explain_prefix_handles_options_and_plain_sql() {
+        assert_eq!(strip_explain_prefix("SELECT 1"), "SELECT 1");
+        assert_eq!(
+            strip_explain_prefix("EXPLAIN SELECT * FROM sales"),
+            "SELECT * FROM sales"
+        );
+        assert_eq!(
+            strip_explain_prefix("explain analyze SELECT count(*) FROM sales"),
+            "SELECT count(*) FROM sales"
+        );
+        assert_eq!(
+            strip_explain_prefix("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT a FROM t"),
+            "SELECT a FROM t"
+        );
+        assert_eq!(
+            strip_explain_prefix("EXPLAIN_NOT_PREFIX SELECT 1"),
+            "EXPLAIN_NOT_PREFIX SELECT 1"
+        );
     }
 }
