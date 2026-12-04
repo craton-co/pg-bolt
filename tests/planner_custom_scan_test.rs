@@ -43,6 +43,7 @@ fn cached_meta(name: &str, pg_relation: &str, num_rows: usize, dirty: bool) -> C
         loaded_at_ms: 1,
         last_accessed_seq: 1,
         dirty,
+        arrow_schema_ipc: Vec::new(),
     }
 }
 

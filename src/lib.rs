@@ -166,7 +166,7 @@ pub mod api {
         Ok((alias, format!("SELECT * FROM {quoted}")))
     }
 
-    const LOAD_STREAM_TARGET_BYTES: usize = 64 * 1024 * 1024;
+    const LOAD_STREAM_TARGET_BYTES: usize = 128 * 1024 * 1024;
 
     fn send_batch_sliced(
         client: &BgWorkerClient,
