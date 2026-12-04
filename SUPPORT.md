@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # Support
 
@@ -14,4 +14,4 @@
 
 ## Commercial Licensing & Enterprise Support
 
-While `pg_bolt` source code is licensed under [Apache-2.0](LICENSE), compiled extension binaries link `craton-bolt` (`AGPL-3.0-only`). Organizations seeking commercial licensing or dedicated enterprise support can contact **Craton Software Company** via [https://craton.com.ar](https://craton.com.ar) or **opensource@craton.com.ar**.
+`pg_bolt` and `craton-bolt` are licensed under [AGPL-3.0-only](LICENSE). Organizations seeking commercial licensing or dedicated enterprise support can contact **Craton Software Company** via [https://craton.com.ar](https://craton.com.ar) or **opensource@craton.com.ar**.

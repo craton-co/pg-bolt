@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Build from the parent workspace root containing both `bolt/` and `pg_bolt/`:
 #   docker build -f pg_bolt/docker/Dockerfile.pg17-gpu -t craton/pg_bolt:pg17-gpu .

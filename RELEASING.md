@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # Releasing pg_bolt
 
@@ -31,7 +31,7 @@ cargo pgrx test pg17 --no-default-features --features "pg17 cuda-stub pg_test"
 cargo test --features cuda
 ```
 
-Verify license headers and `NOTICE` compliance (`Apache-2.0` source + `AGPL-3.0-only` combined binary notice for `craton-bolt`).
+Verify license headers and `NOTICE` compliance (`AGPL-3.0-only` source and combined binary notice).
 
 ## 3. Tag & Publish
 

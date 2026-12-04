@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Per-process / per-backend `craton_bolt::Engine` lifecycle, fork-safety guard,
 //! LRU VRAM eviction, SQL identifier validation, and `cuda-stub` plan fidelity.
