@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Builds an .rpm package for pg_bolt_<PG_MAJOR> inside Rocky Linux 9.
 set -euo pipefail
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! PostgreSQL MVCC tuple visibility and Visibility Map (`_vm`) helpers for
 //! Phase 4 consistent snapshots and GPU predicate gating.

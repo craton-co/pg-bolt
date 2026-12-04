@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Error types and `craton_bolt::BoltError` conversions for `pg_bolt`.
 

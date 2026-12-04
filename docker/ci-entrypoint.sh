@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
 
 # Ensure USER and HOME are set for pgrx-tests

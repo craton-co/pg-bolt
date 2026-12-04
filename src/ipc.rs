@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Phase 2 Arrow IPC serialization, compact `MinimalTuple` binary framing,
 //! and bounded shared-memory ring buffer transport for background-worker offload.

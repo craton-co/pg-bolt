@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Builds a .deb package for postgresql-<PG_MAJOR>-pg-bolt inside Ubuntu/Debian.
 set -euo pipefail
 

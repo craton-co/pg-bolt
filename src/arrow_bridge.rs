@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Portable PostgreSQL <-> Apache Arrow conversion bridge, `pgrx` SPI extractor,
 //! direct 8KB PostgreSQL heap page binary reader (Post-MVP Milestone 3), and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! End-to-end benchmark harness for pg_bolt running on the host's NVIDIA GeForce RTX 2060 GPU.
 //! Measures throughput and latency across:

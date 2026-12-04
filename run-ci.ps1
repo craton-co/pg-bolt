@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
     Run pg_bolt CI locally inside a Linux Docker container.

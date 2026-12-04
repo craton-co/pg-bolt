@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # Contributing to pg_bolt
 
@@ -55,7 +55,7 @@ git commit -s -m "fix(planner): preserve self-referencing CTE base table"
 
 ## Licensing Note for Contributors
 
-Source files contributed directly to `pg_bolt` carry the SPDX header `// SPDX-License-Identifier: Apache-2.0` (or `<!-- SPDX-License-Identifier: Apache-2.0 -->` for Markdown) and are licensed under [Apache-2.0](LICENSE). Note that `craton-bolt` is licensed under `AGPL-3.0-only` (see [NOTICE](NOTICE)).
+Source files contributed directly to `pg_bolt` carry the SPDX header `// SPDX-License-Identifier: AGPL-3.0-only` (or `<!-- SPDX-License-Identifier: AGPL-3.0-only -->` for Markdown) and are licensed under [AGPL-3.0-only](LICENSE), matching `craton-bolt` (see [NOTICE](NOTICE)).
 
 ## Code Owners & Conduct
 

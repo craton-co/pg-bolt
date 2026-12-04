@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Phase 3 & Milestone 4 PostgreSQL `CustomScan` plan, state machine, fallback, and EXPLAIN support.
 
