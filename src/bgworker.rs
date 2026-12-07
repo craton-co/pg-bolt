@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use crate::error::{PgBoltError, PgBoltResult};
 use crate::guc::{current_config, BoltConfig};
 use crate::ipc::{
-    ipc_stream_to_record_batch, record_batch_to_ipc_stream, ChunkReassembler,
+    fast_ipc_to_record_batch, record_batch_to_fast_ipc, ChunkReassembler,
     ChunkStreamCancelGuard, IpcChunkHeader, IpcCommand, IpcResponse, IpcRingConfig,
     ResponseChunkStash, SharedMemoryArena,
 };
@@ -288,7 +288,7 @@ impl BgWorkerClient {
                 elapsed_us,
                 tier,
             } => {
-                let batch = ipc_stream_to_record_batch(&ipc_payload)?;
+                let batch = fast_ipc_to_record_batch(&ipc_payload)?;
                 let parsed_tier = parse_tier(&tier)?;
                 Ok((batch, elapsed_us, parsed_tier))
             }
@@ -413,7 +413,7 @@ impl BgWorkerClient {
                 assembled.len()
             )));
         }
-        let batch = ipc_stream_to_record_batch(&assembled)?;
+        let batch = fast_ipc_to_record_batch(&assembled)?;
         let parsed_tier = parse_tier(tier)?;
         Ok((batch, elapsed_us, parsed_tier))
     }
@@ -427,7 +427,7 @@ impl BgWorkerClient {
         bolt_name: &str,
         batch: &RecordBatch,
     ) -> PgBoltResult<String> {
-        let ipc_payload = record_batch_to_ipc_stream(batch)?;
+        let ipc_payload = record_batch_to_fast_ipc(batch)?;
         let resp = self.submit(
             IpcCommand::LoadBatch {
                 pg_relation: pg_relation.to_string(),
@@ -447,7 +447,7 @@ impl BgWorkerClient {
         bolt_name: &str,
         batch: &RecordBatch,
     ) -> PgBoltResult<String> {
-        let ipc_payload = record_batch_to_ipc_stream(batch)?;
+        let ipc_payload = record_batch_to_fast_ipc(batch)?;
         let resp = self.arena.submit_chunked_load_routed(
             pg_relation,
             bolt_name,
@@ -460,7 +460,7 @@ impl BgWorkerClient {
 
     /// Appends a delta batch to an existing cached table in the worker runtime.
     pub fn append_delta(&self, bolt_name: &str, delta: &RecordBatch) -> PgBoltResult<String> {
-        let ipc_payload = record_batch_to_ipc_stream(delta)?;
+        let ipc_payload = record_batch_to_fast_ipc(delta)?;
         let resp = self.submit(
             IpcCommand::AppendDelta {
                 bolt_name: bolt_name.to_string(),
@@ -477,7 +477,7 @@ impl BgWorkerClient {
         bolt_name: &str,
         delta: &RecordBatch,
     ) -> PgBoltResult<String> {
-        let ipc_payload = record_batch_to_ipc_stream(delta)?;
+        let ipc_payload = record_batch_to_fast_ipc(delta)?;
         let resp = self.arena.submit_chunked_append_routed(
             bolt_name,
             &ipc_payload,
@@ -658,7 +658,7 @@ fn exec_register_payload(
     bolt_name: &str,
     ipc_payload: &[u8],
 ) -> IpcResponse {
-    match ipc_stream_to_record_batch(ipc_payload)
+    match fast_ipc_to_record_batch(ipc_payload)
         .and_then(|batch| runtime.register_batch(pg_relation, bolt_name, batch))
     {
         Ok(meta) => IpcResponse::Ack {
@@ -676,7 +676,7 @@ fn exec_append_payload(
     bolt_name: &str,
     ipc_payload: &[u8],
 ) -> IpcResponse {
-    match ipc_stream_to_record_batch(ipc_payload)
+    match fast_ipc_to_record_batch(ipc_payload)
         .and_then(|delta| runtime.append_delta_batch(bolt_name, delta))
     {
         Ok(meta) => IpcResponse::Ack {
@@ -809,7 +809,7 @@ fn dispatch_command(
             drop(_watcher_guard);
 
             let resp = match exec_res.and_then(|res| {
-                let ipc_payload = record_batch_to_ipc_stream(&res.batch)?;
+                let ipc_payload = record_batch_to_fast_ipc(&res.batch)?;
                 let stream_id = arena.next_stream_id();
                 response_stash.prepare_batch_response(
                     stream_id,
@@ -1287,6 +1287,7 @@ mod tests {
 
     use super::*;
     use crate::guc::with_test_config;
+    use crate::ipc::record_batch_to_ipc_stream;
     use crate::runtime::{test_process_lock, BoltRuntimeStatus, CachedTableMeta};
 
     fn sample_batch(rows: usize) -> RecordBatch {
@@ -1446,7 +1447,7 @@ mod tests {
             };
             let client = worker.client();
             let err = client
-                .load_batch("public.medium", "medium", &sample_batch(64))
+                .load_batch("public.medium", "medium", &sample_batch(128))
                 .unwrap_err();
             assert!(matches!(err, PgBoltError::Ipc(_)));
             assert!(client.status_json().is_ok());

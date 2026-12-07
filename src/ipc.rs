@@ -26,10 +26,11 @@ use arrow_array::types::{
     TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt16Type, UInt32Type,
     UInt64Type, UInt8Type,
 };
-use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, StringArray};
+use arrow_array::{Array, ArrayRef, PrimitiveArray, RecordBatch, RecordBatchOptions, StringArray};
+use arrow_buffer::{BooleanBuffer, Buffer, MutableBuffer, NullBuffer, ScalarBuffer};
 use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
-use arrow_schema::{DataType, Fields, Schema, TimeUnit};
+use arrow_schema::{DataType, Field, Fields, Schema, TimeUnit};
 use arrow_select::concat::concat_batches;
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,255 @@ const RESP_BATCH_CHUNK: u8 = 8;
 
 const DEFAULT_MAX_CHUNKED_PAYLOAD_BYTES: usize = 256 * 1024 * 1024;
 const DEFAULT_CHUNK_STREAM_TTL: Duration = Duration::from_secs(30);
+
+const FAST_IPC_MAGIC: &[u8; 8] = b"PGBF01\0\0";
+
+#[inline]
+fn fast_ipc_type_tag(dt: &DataType) -> Option<(u8, u8, i8, usize)> {
+    match dt {
+        DataType::Int8 => Some((1, 0, 0, 1)),
+        DataType::Int16 => Some((2, 0, 0, 2)),
+        DataType::Int32 => Some((3, 0, 0, 4)),
+        DataType::Int64 => Some((4, 0, 0, 8)),
+        DataType::UInt8 => Some((5, 0, 0, 1)),
+        DataType::UInt16 => Some((6, 0, 0, 2)),
+        DataType::UInt32 => Some((7, 0, 0, 4)),
+        DataType::UInt64 => Some((8, 0, 0, 8)),
+        DataType::Float32 => Some((9, 0, 0, 4)),
+        DataType::Float64 => Some((10, 0, 0, 8)),
+        DataType::Decimal128(p, s) => Some((11, *p, *s, 16)),
+        DataType::Date32 => Some((12, 0, 0, 4)),
+        DataType::Date64 => Some((13, 0, 0, 8)),
+        _ => None,
+    }
+}
+
+#[inline]
+fn fast_ipc_prim_bytes<T: arrow_array::types::ArrowPrimitiveType>(
+    col: &dyn Array,
+) -> &[u8] {
+    let arr = col.as_primitive::<T>();
+    let slice = arr.values().as_ref();
+    // SAFETY: `T::Native` is plain-old-data (`ArrowNativeType`) with no padding invariants
+    // when viewed as bytes, and `slice.len() * size_of::<T::Native>()` fits in `isize`.
+    unsafe {
+        std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice))
+    }
+}
+
+/// Serializes an Arrow `RecordBatch` into a zero-FlatBuffers raw-buffer frame when all
+/// columns are supported fixed-width primitives with byte-aligned null bitmaps, falling
+/// back to [`record_batch_to_ipc_stream`] otherwise.
+pub fn record_batch_to_fast_ipc(batch: &RecordBatch) -> PgBoltResult<Vec<u8>> {
+    let num_rows = batch.num_rows();
+    let num_cols = batch.num_columns();
+    let schema = batch.schema();
+    let null_bytes_len = num_rows.div_ceil(8);
+
+    let mut total_bytes = 8usize + 8 + 4;
+    for (idx, field) in schema.fields().iter().enumerate() {
+        let Some((_tag, _p, _s, elem_size)) = fast_ipc_type_tag(field.data_type()) else {
+            return record_batch_to_ipc_stream(batch);
+        };
+        let col = batch.column(idx);
+        if let Some(nulls) = col.nulls() {
+            if nulls.offset() % 8 != 0 {
+                return record_batch_to_ipc_stream(batch);
+            }
+        }
+        let name_len = field.name().len();
+        if name_len > u16::MAX as usize {
+            return record_batch_to_ipc_stream(batch);
+        }
+        total_bytes = total_bytes
+            .saturating_add(2 + name_len + 1 + 3 + 1)
+            .saturating_add(if col.null_count() > 0 { null_bytes_len } else { 0 })
+            .saturating_add(num_rows.saturating_mul(elem_size));
+    }
+
+    let mut out = Vec::with_capacity(total_bytes);
+    out.extend_from_slice(FAST_IPC_MAGIC);
+    out.extend_from_slice(&(num_rows as u64).to_le_bytes());
+    out.extend_from_slice(&(num_cols as u32).to_le_bytes());
+
+    for (idx, field) in schema.fields().iter().enumerate() {
+        let (tag, p, s, _elem_size) = fast_ipc_type_tag(field.data_type()).expect("checked");
+        let name = field.name().as_bytes();
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(name);
+        out.push(u8::from(field.is_nullable()));
+        out.push(tag);
+        out.push(p);
+        out.push(s as u8);
+
+        let col = batch.column(idx);
+        if col.null_count() > 0 {
+            let nulls = col.nulls().expect("null_count > 0");
+            let byte_off = nulls.offset() / 8;
+            let src = &nulls.buffer().as_slice()[byte_off..byte_off + null_bytes_len];
+            out.push(1);
+            out.extend_from_slice(src);
+        } else {
+            out.push(0);
+        }
+
+        let raw: &[u8] = match tag {
+            1 => fast_ipc_prim_bytes::<Int8Type>(col.as_ref()),
+            2 => fast_ipc_prim_bytes::<Int16Type>(col.as_ref()),
+            3 => fast_ipc_prim_bytes::<Int32Type>(col.as_ref()),
+            4 => fast_ipc_prim_bytes::<Int64Type>(col.as_ref()),
+            5 => fast_ipc_prim_bytes::<UInt8Type>(col.as_ref()),
+            6 => fast_ipc_prim_bytes::<UInt16Type>(col.as_ref()),
+            7 => fast_ipc_prim_bytes::<UInt32Type>(col.as_ref()),
+            8 => fast_ipc_prim_bytes::<UInt64Type>(col.as_ref()),
+            9 => fast_ipc_prim_bytes::<Float32Type>(col.as_ref()),
+            10 => fast_ipc_prim_bytes::<Float64Type>(col.as_ref()),
+            11 => fast_ipc_prim_bytes::<Decimal128Type>(col.as_ref()),
+            12 => fast_ipc_prim_bytes::<Date32Type>(col.as_ref()),
+            13 => fast_ipc_prim_bytes::<Date64Type>(col.as_ref()),
+            _ => unreachable!("checked tag"),
+        };
+        out.extend_from_slice(raw);
+    }
+
+    Ok(out)
+}
+
+fn read_fast_prim<T: arrow_array::types::ArrowPrimitiveType>(
+    raw: &[u8],
+    num_rows: usize,
+    nulls: Option<NullBuffer>,
+) -> ArrayRef {
+    let mut buf = MutableBuffer::from_len_zeroed(raw.len());
+    buf.as_slice_mut().copy_from_slice(raw);
+    let values = ScalarBuffer::<T::Native>::new(Buffer::from(buf), 0, num_rows);
+    Arc::new(PrimitiveArray::<T>::new(values, nulls))
+}
+
+/// Deserializes a fast raw-buffer IPC frame or falls back to [`ipc_stream_to_record_batch`].
+pub fn fast_ipc_to_record_batch(bytes: &[u8]) -> PgBoltResult<RecordBatch> {
+    if !bytes.starts_with(FAST_IPC_MAGIC) {
+        return ipc_stream_to_record_batch(bytes);
+    }
+
+    let mut pos = FAST_IPC_MAGIC.len();
+    let take = |pos: &mut usize, n: usize| -> PgBoltResult<&[u8]> {
+        let end = pos
+            .checked_add(n)
+            .filter(|&e| e <= bytes.len())
+            .ok_or_else(|| PgBoltError::Ipc("truncated fast IPC frame".into()))?;
+        let s = &bytes[*pos..end];
+        *pos = end;
+        Ok(s)
+    };
+
+    let num_rows = usize::try_from(u64::from_le_bytes(
+        take(&mut pos, 8)?.try_into().expect("8 bytes"),
+    ))
+    .map_err(|_| PgBoltError::Ipc("fast IPC num_rows overflow".into()))?;
+    let num_cols = u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("4 bytes")) as usize;
+    let null_bytes_len = num_rows.div_ceil(8);
+
+    let mut fields = Vec::with_capacity(num_cols);
+    let mut arrays = Vec::with_capacity(num_cols);
+
+    for _ in 0..num_cols {
+        let name_len =
+            u16::from_le_bytes(take(&mut pos, 2)?.try_into().expect("2 bytes")) as usize;
+        let name = std::str::from_utf8(take(&mut pos, name_len)?)
+            .map_err(|e| PgBoltError::Ipc(format!("invalid UTF-8 field name in fast IPC: {e}")))?
+            .to_owned();
+        let meta = take(&mut pos, 5)?;
+        let nullable = meta[0] != 0;
+        let tag = meta[1];
+        let precision = meta[2];
+        let scale = meta[3] as i8;
+        let has_nulls = meta[4] != 0;
+
+        let (dt, elem_size) = match tag {
+            1 => (DataType::Int8, 1usize),
+            2 => (DataType::Int16, 2),
+            3 => (DataType::Int32, 4),
+            4 => (DataType::Int64, 8),
+            5 => (DataType::UInt8, 1),
+            6 => (DataType::UInt16, 2),
+            7 => (DataType::UInt32, 4),
+            8 => (DataType::UInt64, 8),
+            9 => (DataType::Float32, 4),
+            10 => (DataType::Float64, 8),
+            11 => (DataType::Decimal128(precision, scale), 16),
+            12 => (DataType::Date32, 4),
+            13 => (DataType::Date64, 8),
+            other => {
+                return Err(PgBoltError::Ipc(format!(
+                    "unknown fast IPC column type tag {other}"
+                )))
+            }
+        };
+        fields.push(Field::new(name, dt, nullable));
+
+        let nulls = if has_nulls {
+            let null_slice = take(&mut pos, null_bytes_len)?;
+            Some(NullBuffer::new(BooleanBuffer::new(
+                Buffer::from_slice_ref(null_slice),
+                0,
+                num_rows,
+            )))
+        } else {
+            None
+        };
+
+        let raw_len = num_rows
+            .checked_mul(elem_size)
+            .ok_or_else(|| PgBoltError::Ipc("fast IPC column byte length overflow".into()))?;
+        let raw = take(&mut pos, raw_len)?;
+        let arr: ArrayRef = match tag {
+            1 => read_fast_prim::<Int8Type>(raw, num_rows, nulls),
+            2 => read_fast_prim::<Int16Type>(raw, num_rows, nulls),
+            3 => read_fast_prim::<Int32Type>(raw, num_rows, nulls),
+            4 => read_fast_prim::<Int64Type>(raw, num_rows, nulls),
+            5 => read_fast_prim::<UInt8Type>(raw, num_rows, nulls),
+            6 => read_fast_prim::<UInt16Type>(raw, num_rows, nulls),
+            7 => read_fast_prim::<UInt32Type>(raw, num_rows, nulls),
+            8 => read_fast_prim::<UInt64Type>(raw, num_rows, nulls),
+            9 => read_fast_prim::<Float32Type>(raw, num_rows, nulls),
+            10 => read_fast_prim::<Float64Type>(raw, num_rows, nulls),
+            11 => {
+                let mut buf = MutableBuffer::from_len_zeroed(raw.len());
+                buf.as_slice_mut().copy_from_slice(raw);
+                let values = ScalarBuffer::<i128>::new(Buffer::from(buf), 0, num_rows);
+                let dec = PrimitiveArray::<Decimal128Type>::new(values, nulls)
+                    .with_precision_and_scale(precision, scale)
+                    .map_err(|e| PgBoltError::Ipc(format!("invalid Decimal128 metadata: {e}")))?;
+                Arc::new(dec)
+            }
+            12 => read_fast_prim::<Date32Type>(raw, num_rows, nulls),
+            13 => read_fast_prim::<Date64Type>(raw, num_rows, nulls),
+            _ => unreachable!("validated tag"),
+        };
+        arrays.push(arr);
+    }
+
+    if pos != bytes.len() {
+        return Err(PgBoltError::Ipc(format!(
+            "trailing {} bytes in fast IPC frame",
+            bytes.len() - pos
+        )));
+    }
+
+    let schema = Arc::new(Schema::new(fields));
+    if num_cols == 0 {
+        RecordBatch::try_new_with_options(
+            schema,
+            arrays,
+            &RecordBatchOptions::new().with_row_count(Some(num_rows)),
+        )
+        .map_err(|e| PgBoltError::Ipc(format!("failed to build empty fast IPC batch: {e}")))
+    } else {
+        RecordBatch::try_new(schema, arrays)
+            .map_err(|e| PgBoltError::Ipc(format!("failed to build fast IPC RecordBatch: {e}")))
+    }
+}
 
 /// Serializes an Arrow `RecordBatch` into an Arrow IPC streaming byte buffer.
 pub fn record_batch_to_ipc_stream(batch: &RecordBatch) -> PgBoltResult<Vec<u8>> {
@@ -3648,7 +3898,7 @@ const PG_BOLT_SHMEM_MAX_SLOTS: usize = 256;
 mod tests {
     use super::*;
     use arrow_array::builder::StringDictionaryBuilder;
-    use arrow_array::{Float64Array, Int32Array, StringArray};
+    use arrow_array::{Decimal128Array, Float32Array, Float64Array, Int32Array, StringArray};
     use arrow_schema::Field;
     use std::thread;
 
@@ -3675,6 +3925,75 @@ mod tests {
         let bad = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0];
         assert!(matches!(
             ipc_stream_to_record_batch(&bad),
+            Err(PgBoltError::Ipc(_))
+        ));
+    }
+
+    #[test]
+    fn fast_ipc_roundtrip_sliced_nulls_decimal_and_corruption_guards() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("val", DataType::Float64, true),
+            Field::new("lat", DataType::Float32, false),
+            Field::new("margin", DataType::Decimal128(10, 4), true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5])),
+                Arc::new(Float64Array::from(vec![
+                    Some(1.5),
+                    None,
+                    Some(3.25),
+                    Some(4.0),
+                    None,
+                ])),
+                Arc::new(Float32Array::from(vec![10.0, 20.0, 30.0, 40.0, 50.0])),
+                Arc::new(
+                    Decimal128Array::from(vec![
+                        Some(15000),
+                        Some(25000),
+                        None,
+                        Some(45000),
+                        Some(55000),
+                    ])
+                    .with_precision_and_scale(10, 4)
+                    .unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+
+        // Full batch roundtrip
+        let bytes = record_batch_to_fast_ipc(&batch).unwrap();
+        assert!(bytes.starts_with(b"PGBF01\0\0"));
+        let decoded = fast_ipc_to_record_batch(&bytes).unwrap();
+        assert_eq!(decoded, batch);
+
+        // Sliced batch roundtrip (non-zero offset, like send_batch_sliced)
+        let sliced = batch.slice(1, 3);
+        let sliced_bytes = record_batch_to_fast_ipc(&sliced).unwrap();
+        let sliced_decoded = fast_ipc_to_record_batch(&sliced_bytes).unwrap();
+        assert_eq!(sliced_decoded, sliced);
+
+        // Empty batch roundtrip
+        let empty = RecordBatch::new_empty(schema);
+        let empty_bytes = record_batch_to_fast_ipc(&empty).unwrap();
+        let empty_decoded = fast_ipc_to_record_batch(&empty_bytes).unwrap();
+        assert_eq!(empty_decoded, empty);
+
+        // Fallback for non-primitive types (e.g., Utf8)
+        let str_schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, false)]));
+        let str_batch =
+            RecordBatch::try_new(str_schema, vec![Arc::new(StringArray::from(vec!["a", "b"]))])
+                .unwrap();
+        let str_bytes = record_batch_to_fast_ipc(&str_batch).unwrap();
+        assert!(!str_bytes.starts_with(b"PGBF01\0\0"));
+        assert_eq!(fast_ipc_to_record_batch(&str_bytes).unwrap(), str_batch);
+
+        // Truncated fast IPC payload must return Err(Ipc)
+        assert!(matches!(
+            fast_ipc_to_record_batch(&bytes[..bytes.len() / 2]),
             Err(PgBoltError::Ipc(_))
         ));
     }
