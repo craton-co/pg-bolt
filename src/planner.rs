@@ -1635,8 +1635,9 @@ pub fn estimate_bolt_custom_scan_cost(
     if has_join {
         gpu_per_row += 0.0025;
     }
+    let sort_rows = if has_agg { (rows * 0.01).max(1.0) } else { rows };
     let sort_cost = if has_sort && total_rows > 1 {
-        rows * rows.log2() * 0.00025
+        sort_rows * sort_rows.log2().max(0.0) * 0.00025
     } else {
         0.0
     };
@@ -2365,6 +2366,10 @@ unsafe fn collect_and_validate_rtable(
             }
             pg_sys::RTEKind::RTE_JOIN => {
                 // Internal join representation in PostgreSQL parse trees; permissible.
+            }
+            #[cfg(feature = "pg18")]
+            pg_sys::RTEKind::RTE_GROUP => {
+                // PostgreSQL 18 grouping-step RTE emitted for GROUP BY queries.
             }
             // All other RTE kinds (subqueries, CTEs, functions, values, etc.) must remain on PostgreSQL CPU.
             _ => return false,
