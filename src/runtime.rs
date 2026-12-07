@@ -1343,6 +1343,13 @@ impl BoltSessionRuntime {
             ));
         }
 
+        // Tighten zero-null columns to non-nullable so Bolt emits fast non-null PTX predicates
+        // even for `CREATE TABLE ... AS SELECT` relations without explicit NOT NULL constraints.
+        let num_cols_in = batch.num_columns();
+        let batch = crate::arrow_bridge::tighten_non_nullable_fields(
+            batch,
+            &vec![true; num_cols_in],
+        )?;
         let schema = batch.schema();
         let bolt_schema = arrow_schema_to_bolt(&schema)?;
         let num_rows = batch.num_rows();
@@ -1435,6 +1442,7 @@ impl BoltSessionRuntime {
         })?;
 
         let mut delta = delta;
+        let mut widened_schema = None;
         if let Some(expected_schema) = self.table_schemas.get(bolt_name) {
             if delta.schema() != *expected_schema {
                 let compatible = delta.schema().fields().len() == expected_schema.fields().len()
@@ -1443,25 +1451,51 @@ impl BoltSessionRuntime {
                         .fields()
                         .iter()
                         .zip(expected_schema.fields().iter())
-                        .enumerate()
-                        .all(|(i, (df, ef))| {
-                            df.name() == ef.name()
-                                && df.data_type() == ef.data_type()
-                                && (ef.is_nullable() || delta.column(i).null_count() == 0)
-                        });
+                        .all(|(df, ef)| df.name() == ef.name() && df.data_type() == ef.data_type());
                 if compatible {
-                    delta = RecordBatch::try_new(expected_schema.clone(), delta.columns().to_vec())
-                        .map_err(|e| {
-                            PgBoltError::Bridge(format!(
-                                "delta batch schema alignment failed for `{bolt_name}`: {e}"
-                            ))
-                        })?;
+                    let any_new_nulls = delta
+                        .columns()
+                        .iter()
+                        .enumerate()
+                        .any(|(i, col)| !expected_schema.field(i).is_nullable() && col.null_count() > 0);
+                    if any_new_nulls {
+                        let fields: Vec<arrow_schema::Field> = expected_schema
+                            .fields()
+                            .iter()
+                            .enumerate()
+                            .map(|(i, ef)| {
+                                if !ef.is_nullable() && delta.column(i).null_count() > 0 {
+                                    ef.as_ref().clone().with_nullable(true)
+                                } else {
+                                    ef.as_ref().clone()
+                                }
+                            })
+                            .collect();
+                        let new_schema = std::sync::Arc::new(arrow_schema::Schema::new(fields));
+                        delta = RecordBatch::try_new(new_schema.clone(), delta.columns().to_vec())
+                            .map_err(|e| {
+                                PgBoltError::Bridge(format!(
+                                    "delta batch schema alignment failed for `{bolt_name}`: {e}"
+                                ))
+                            })?;
+                        widened_schema = Some(new_schema);
+                    } else {
+                        delta = RecordBatch::try_new(expected_schema.clone(), delta.columns().to_vec())
+                            .map_err(|e| {
+                                PgBoltError::Bridge(format!(
+                                    "delta batch schema alignment failed for `{bolt_name}`: {e}"
+                                ))
+                            })?;
+                    }
                 } else {
                     return Err(PgBoltError::Bridge(format!(
                         "delta batch schema mismatch for table `{bolt_name}`"
                     )));
                 }
             }
+        }
+        if let Some(new_schema) = widened_schema {
+            self.table_schemas.insert(bolt_name.to_string(), new_schema);
         }
 
         let delta_rows = delta.num_rows();
@@ -2724,6 +2758,35 @@ mod tests {
             let deserialized: BoltRuntimeStatus = serde_json::from_str(&json).unwrap();
             assert_eq!(deserialized.owner_pid, 1234);
             assert!(deserialized.cuda_stub);
+        }
+
+        #[test]
+        fn register_tightens_zero_null_and_append_widens_on_null_delta() {
+            let _lock = test_process_lock();
+            let mut rt = BoltSessionRuntime::new().unwrap();
+
+            let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![
+                arrow_schema::Field::new("id", arrow_schema::DataType::Int32, true),
+            ]));
+            let initial = RecordBatch::try_new(
+                schema.clone(),
+                vec![std::sync::Arc::new(arrow_array::Int32Array::from(vec![1, 2, 3]))],
+            )
+            .unwrap();
+            rt.register_batch("public.t_null", "t_null", initial).unwrap();
+            assert!(!rt.table_schemas.get("t_null").unwrap().field(0).is_nullable());
+
+            let delta_with_null = RecordBatch::try_new(
+                schema,
+                vec![std::sync::Arc::new(arrow_array::Int32Array::from(vec![
+                    Some(4),
+                    None,
+                ]))],
+            )
+            .unwrap();
+            let updated = rt.append_delta_batch("t_null", delta_with_null).unwrap();
+            assert_eq!(updated.num_rows, 5);
+            assert!(rt.table_schemas.get("t_null").unwrap().field(0).is_nullable());
         }
     }
 }
