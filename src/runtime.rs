@@ -1021,6 +1021,7 @@ pub struct BoltSessionRuntime {
     tx_stack: Vec<SessionTxFrame>,
     table_epochs: HashMap<String, u64>,
     table_snapshots: HashMap<String, (u32, u32)>,
+    rewrite_cache: HashMap<String, (String, Vec<String>)>,
     #[cfg(test)]
     fail_next_engine_op: Option<String>,
 }
@@ -1113,6 +1114,7 @@ impl BoltSessionRuntime {
             tx_stack: Vec::new(),
             table_epochs: HashMap::new(),
             table_snapshots: HashMap::new(),
+            rewrite_cache: HashMap::new(),
             #[cfg(test)]
             fail_next_engine_op: None,
         })
@@ -1295,6 +1297,7 @@ impl BoltSessionRuntime {
             .insert(bolt_name.to_string(), engine_ident.to_string());
         self.reverse_engine_idents
             .insert(engine_ident.to_string(), bolt_name.to_string());
+        self.rewrite_cache.clear();
     }
 
     fn engine_ident_for(&self, bolt_name: &str) -> String {
@@ -1598,6 +1601,7 @@ impl BoltSessionRuntime {
         self.table_schemas.remove(bolt_name);
         self.engine_idents.remove(bolt_name);
         self.reverse_engine_idents.remove(&engine_ident);
+        self.rewrite_cache.clear();
         self.plan_provider
             .inner_mut()
             .unregister_table(&engine_ident);
@@ -1745,6 +1749,18 @@ impl BoltSessionRuntime {
         (rewritten_sql, refs)
     }
 
+    fn rewrite_sql_for_engine_cached(&mut self, sql: &str) -> (String, Vec<String>) {
+        if let Some(cached) = self.rewrite_cache.get(sql) {
+            return cached.clone();
+        }
+        let result = self.rewrite_sql_for_engine(sql);
+        if self.rewrite_cache.len() >= 256 {
+            self.rewrite_cache.clear();
+        }
+        self.rewrite_cache.insert(sql.to_string(), result.clone());
+        result
+    }
+
     fn touch_table_names(&mut self, matched: Vec<String>) {
         for name in matched {
             let seq = self.next_seq();
@@ -1777,7 +1793,7 @@ impl BoltSessionRuntime {
             ));
         }
 
-        let (rewritten_sql, matched_refs) = self.rewrite_sql_for_engine(sql);
+        let (rewritten_sql, matched_refs) = self.rewrite_sql_for_engine_cached(sql);
         for name in &matched_refs {
             if let Some(meta) = self.cached_tables.get(name) {
                 if meta.dirty {
@@ -2787,6 +2803,31 @@ mod tests {
             let updated = rt.append_delta_batch("t_null", delta_with_null).unwrap();
             assert_eq!(updated.num_rows, 5);
             assert!(rt.table_schemas.get("t_null").unwrap().field(0).is_nullable());
+        }
+
+        #[test]
+        fn rewrite_cache_hits_and_invalidates_on_table_change() {
+            let _lock = test_process_lock();
+            let mut rt = BoltSessionRuntime::new().unwrap();
+            let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![
+                arrow_schema::Field::new("id", arrow_schema::DataType::Int32, false),
+            ]));
+            let batch = RecordBatch::try_new(
+                schema,
+                vec![std::sync::Arc::new(arrow_array::Int32Array::from(vec![1, 2]))],
+            )
+            .unwrap();
+            rt.register_batch("public.sales", "sales", batch).unwrap();
+            assert!(rt.rewrite_cache.is_empty());
+
+            let sql = "SELECT id FROM public.sales";
+            let first = rt.rewrite_sql_for_engine_cached(sql);
+            assert_eq!(rt.rewrite_cache.len(), 1);
+            let second = rt.rewrite_sql_for_engine_cached(sql);
+            assert_eq!(first, second);
+
+            rt.evict_table("sales").unwrap();
+            assert!(rt.rewrite_cache.is_empty());
         }
     }
 }
