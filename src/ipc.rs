@@ -66,7 +66,7 @@ const RESP_ERROR: u8 = 6;
 const RESP_EXPLAIN_SQL: u8 = 7;
 const RESP_BATCH_CHUNK: u8 = 8;
 
-const DEFAULT_MAX_CHUNKED_PAYLOAD_BYTES: usize = 256 * 1024 * 1024;
+const DEFAULT_MAX_CHUNKED_PAYLOAD_BYTES: usize = 2 * 1024 * 1024 * 1024;
 const DEFAULT_CHUNK_STREAM_TTL: Duration = Duration::from_secs(30);
 
 const FAST_IPC_MAGIC: &[u8; 8] = b"PGBF01\0\0";
