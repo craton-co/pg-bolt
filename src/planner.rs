@@ -3068,6 +3068,65 @@ mod tests {
         assert!(!hybrid_rejected.eligible);
         assert_eq!(hybrid_rejected.tier, Some(ExecutionTier::Hybrid));
         assert!(hybrid_rejected.reason.contains("allow_hybrid_fallback"));
+    }
+
+    #[test]
+    fn analyze_eligibility_covers_sales_and_olap_benchmark_queries() {
+        let mut metas = HashMap::new();
+        let mut schemas = HashMap::new();
+        metas.insert(
+            "sales".to_string(),
+            sample_meta("sales", "public.sales", 10_000_000, false),
+        );
+        schemas.insert(
+            "sales".to_string(),
+            Arc::new(arrow_schema::Schema::new(vec![
+                arrow_schema::Field::new("region_id", arrow_schema::DataType::Int32, false),
+                arrow_schema::Field::new("category_id", arrow_schema::DataType::Int32, false),
+                arrow_schema::Field::new("store_id", arrow_schema::DataType::Int32, false),
+                arrow_schema::Field::new("customer_id", arrow_schema::DataType::Int32, false),
+                arrow_schema::Field::new("order_day", arrow_schema::DataType::Int32, false),
+                arrow_schema::Field::new("quantity", arrow_schema::DataType::Int32, false),
+                arrow_schema::Field::new("price", arrow_schema::DataType::Float64, false),
+                arrow_schema::Field::new("tax", arrow_schema::DataType::Float64, false),
+                arrow_schema::Field::new("discount", arrow_schema::DataType::Float64, false),
+                arrow_schema::Field::new("shipping_cost", arrow_schema::DataType::Float64, false),
+                arrow_schema::Field::new("store_lat", arrow_schema::DataType::Float32, false),
+                arrow_schema::Field::new("store_lon", arrow_schema::DataType::Float32, false),
+                arrow_schema::Field::new(
+                    "unit_margin",
+                    arrow_schema::DataType::Decimal128(10, 4),
+                    false,
+                ),
+            ])),
+        );
+
+        let cfg = BoltConfig::default();
+        let sales_queries = [
+            ("q1", "SELECT region_id, SUM((price * (1.0 + tax)) - discount) AS net_total FROM sales WHERE region_id < 50 GROUP BY region_id ORDER BY region_id"),
+            ("q2", "SELECT region_id, category_id, SUM(quantity * price * (1.0 - discount / 100.0)) AS gross_revenue, AVG(price) AS avg_price, COUNT(*) AS order_lines FROM sales WHERE order_day >= 365 AND order_day < 1460 GROUP BY region_id, category_id ORDER BY region_id, category_id"),
+            ("q3", "SELECT store_id, SUM((quantity * price * (1.0 + tax)) - discount - shipping_cost) AS net_profit, SUM(quantity) AS total_units FROM sales WHERE quantity >= 2 AND price > 20.0 GROUP BY store_id ORDER BY store_id"),
+            ("q4", "SELECT SUM(((quantity * price * (1.0 + tax)) - discount) * 0.97 - shipping_cost * 1.05) AS audited_net FROM sales WHERE (quantity * price) > 250.0 AND region_id < 80"),
+            ("q5", "SELECT customer_id, SUM(quantity * price - discount) AS lifetime_spend FROM sales WHERE order_day >= 730 GROUP BY customer_id"),
+            ("q6", "SELECT region_id, COUNT(*) AS nearby_orders, SUM(((store_lat - 37.7749) * (store_lat - 37.7749)) + ((store_lon + 122.4194) * (store_lon + 122.4194)) * 0.625) AS dist_sq_sum FROM sales WHERE ((store_lat - 37.7749) * (store_lat - 37.7749)) + ((store_lon + 122.4194) * (store_lon + 122.4194)) * 0.625 < 25.0 GROUP BY region_id ORDER BY region_id"),
+            ("q7", "SELECT SUM(unit_margin * quantity) AS margin_total FROM sales WHERE unit_margin > 1.5000"),
+        ];
+        for (name, sql) in sales_queries {
+            let res = analyze_sql_eligibility(sql, &metas, &schemas, &cfg).unwrap();
+            assert!(res.eligible, "{name} rejected: {}", res.reason);
+        }
+    }
+
+    #[test]
+    fn analyze_eligibility_handles_multi_col_and_thresholds() {
+        let mut metas = HashMap::new();
+        let mut schemas = HashMap::new();
+        metas.insert(
+            "sales".to_string(),
+            sample_meta("sales", "public.sales", 100_000, false),
+        );
+        schemas.insert("sales".to_string(), sample_schema());
+        let cfg = BoltConfig::default();
 
         // Multi-column GROUP BY with pre-aggregation is supported on Bolt GPU and eligible.
         let multi_col_pre = analyze_sql_eligibility(
