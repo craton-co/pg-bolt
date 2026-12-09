@@ -9,9 +9,7 @@ use std::ops::ControlFlow;
 use std::sync::LazyLock;
 #[cfg(all(feature = "pgrx", not(feature = "cuda-stub")))]
 use std::sync::{Condvar, Mutex as StdMutex};
-#[cfg(not(feature = "cuda-stub"))]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -23,9 +21,9 @@ use craton_bolt::plan::{
 };
 #[cfg(feature = "cuda-stub")]
 use craton_bolt::plan::{format_logical, format_physical};
-#[cfg(not(feature = "cuda-stub"))]
-use craton_bolt::CancellationToken;
-use craton_bolt::{pool_stats, Engine, ExecutionTier, PoolStats, SqlSemantics};
+use craton_bolt::{
+    pool_stats, CancellationToken, Engine, ExecutionTier, PoolStats, SqlSemantics,
+};
 use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlparser::ast::{
@@ -35,7 +33,10 @@ use sqlparser::ast::{
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex as StdMutex};
+#[cfg(feature = "pgrx")]
+use std::sync::OnceLock;
 
 use crate::error::{PgBoltError, PgBoltResult};
 use crate::guc::{current_config, BoltConfig};
@@ -1047,6 +1048,94 @@ pub(crate) fn check_pg_cancel_pending() -> PgBoltResult<()> {
     Ok(())
 }
 
+struct CancelWatchJob {
+    token: CancellationToken,
+    cancel_flag: Option<Arc<AtomicBool>>,
+}
+
+struct CancelWatchState {
+    active: Option<CancelWatchJob>,
+}
+
+/// Single persistent background thread that polls `pg_cancel_pending()` and any IPC
+/// `cancel_flag` at 10 ms intervals while a query is active, avoiding per-query thread spawns.
+struct PersistentCancelWatcher {
+    state: Arc<(StdMutex<CancelWatchState>, Condvar)>,
+}
+
+impl PersistentCancelWatcher {
+    fn new() -> Self {
+        let state = Arc::new((
+            StdMutex::new(CancelWatchState { active: None }),
+            Condvar::new(),
+        ));
+        let worker_state = Arc::clone(&state);
+        let _ = std::thread::Builder::new()
+            .name("pg-bolt-cancel-watch".into())
+            .spawn(move || {
+                let (lock, cvar) = &*worker_state;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    let Some(job) = guard.active.as_ref() else {
+                        guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    };
+                    let flag_hit = job
+                        .cancel_flag
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Acquire));
+                    #[cfg(feature = "pgrx")]
+                    let pg_hit = pg_cancel_pending();
+                    #[cfg(not(feature = "pgrx"))]
+                    let pg_hit = false;
+
+                    if flag_hit || pg_hit {
+                        job.token.cancel();
+                        guard.active = None;
+                        continue;
+                    }
+                    let (next_guard, _) = cvar
+                        .wait_timeout(guard, Duration::from_millis(10))
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = next_guard;
+                }
+            });
+        Self { state }
+    }
+
+    fn watch<R>(
+        &self,
+        token: CancellationToken,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        struct ClearGuard<'a>(&'a (StdMutex<CancelWatchState>, Condvar));
+        impl Drop for ClearGuard<'_> {
+            fn drop(&mut self) {
+                let (lock, cvar) = self.0;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                guard.active = None;
+                cvar.notify_all();
+            }
+        }
+
+        {
+            let (lock, cvar) = &*self.state;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active = Some(CancelWatchJob { token, cancel_flag });
+            cvar.notify_all();
+        }
+        let _clear = ClearGuard(&self.state);
+        f()
+    }
+}
+
+#[cfg(feature = "pgrx")]
+fn shared_cancel_watcher() -> &'static PersistentCancelWatcher {
+    static WATCHER: OnceLock<PersistentCancelWatcher> = OnceLock::new();
+    WATCHER.get_or_init(PersistentCancelWatcher::new)
+}
+
 #[inline]
 pub(crate) fn effective_timeout_with_pg(explicit_ms: u64) -> u64 {
     #[cfg(feature = "pgrx")]
@@ -1786,6 +1875,16 @@ impl BoltSessionRuntime {
         sql: &str,
         timeout_ms: u64,
     ) -> PgBoltResult<BoltExecutionResult> {
+        self.execute_sql_with_timeout_and_cancel(sql, timeout_ms, None)
+    }
+
+    /// Executes analytical SQL with an explicit timeout and optional out-of-band `cancel_flag`.
+    pub fn execute_sql_with_timeout_and_cancel(
+        &mut self,
+        sql: &str,
+        timeout_ms: u64,
+        cancel_flag: Option<Arc<AtomicBool>>,
+    ) -> PgBoltResult<BoltExecutionResult> {
         self.check_fork_safety()?;
         if sql.trim().is_empty() {
             return Err(PgBoltError::Validation(
@@ -1810,7 +1909,7 @@ impl BoltSessionRuntime {
 
         #[cfg(feature = "cuda-stub")]
         {
-            let _ = (rewritten_sql, effective_timeout_ms);
+            let _ = (rewritten_sql, effective_timeout_ms, cancel_flag);
             debug_assert!(self.engine.is_none());
             Err(PgBoltError::Bolt(
                 "cuda-stub mode: GPU kernel execution disabled".into(),
@@ -1823,9 +1922,9 @@ impl BoltSessionRuntime {
             let handle = if effective_timeout_ms > 0 {
                 let token = CancellationToken::new()
                     .with_timeout(Duration::from_millis(effective_timeout_ms));
-                self.run_engine_sql_with_pg_cancel(&rewritten_sql, Some(&token))?
+                self.run_engine_sql_with_pg_cancel(&rewritten_sql, Some(&token), cancel_flag)?
             } else {
-                self.run_engine_sql_with_pg_cancel(&rewritten_sql, None)?
+                self.run_engine_sql_with_pg_cancel(&rewritten_sql, None, cancel_flag)?
             };
             let tier = handle.planned_execution_tier();
             let batch = handle.into_record_batch();
@@ -1844,47 +1943,21 @@ impl BoltSessionRuntime {
         &self,
         rewritten_sql: &str,
         explicit_token: Option<&CancellationToken>,
+        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> PgBoltResult<craton_bolt::QueryHandle> {
         #[cfg(feature = "pgrx")]
         {
-            struct WatcherDoneGuard<'a>(&'a (StdMutex<bool>, Condvar));
-            impl Drop for WatcherDoneGuard<'_> {
-                fn drop(&mut self) {
-                    let (lock, cvar) = self.0;
-                    let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    *finished = true;
-                    cvar.notify_all();
-                }
-            }
-
             let token = explicit_token
                 .cloned()
                 .unwrap_or_else(CancellationToken::new);
-            let done_pair = (StdMutex::new(false), Condvar::new());
-            let watcher_pair = &done_pair;
-            let watcher_token = token.clone();
-            let result = std::thread::scope(|scope| {
-                scope.spawn(move || {
-                    let (lock, cvar) = watcher_pair;
-                    let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    while !*finished && !watcher_token.is_cancelled() {
-                        if pg_cancel_pending() {
-                            watcher_token.cancel();
-                            break;
-                        }
-                        let wait = cvar
-                            .wait_timeout(finished, Duration::from_millis(10))
-                            .unwrap_or_else(|e| e.into_inner());
-                        finished = wait.0;
-                    }
-                });
-                let _done_guard = WatcherDoneGuard(&done_pair);
+            let result = shared_cancel_watcher().watch(token.clone(), cancel_flag, || {
                 self.engine.sql_with_cancel(rewritten_sql, &token)
             });
             Ok(result?)
         }
         #[cfg(not(feature = "pgrx"))]
         {
+            let _ = cancel_flag;
             let handle = if let Some(token) = explicit_token {
                 self.engine.sql_with_cancel(rewritten_sql, token)?
             } else {
@@ -2828,6 +2901,25 @@ mod tests {
 
             rt.evict_table("sales").unwrap();
             assert!(rt.rewrite_cache.is_empty());
+        }
+
+        #[test]
+        fn persistent_cancel_watcher_cancels_token_on_flag_and_cleans_up() {
+            let watcher = PersistentCancelWatcher::new();
+            let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let token = craton_bolt::CancellationToken::new();
+
+            // Fast op completes without cancelling token
+            watcher.watch(token.clone(), Some(std::sync::Arc::clone(&flag)), || {});
+            assert!(!token.is_cancelled());
+
+            // Flag set to true cancels token
+            let flag2 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let token2 = craton_bolt::CancellationToken::new();
+            watcher.watch(token2.clone(), Some(flag2), || {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            });
+            assert!(token2.is_cancelled());
         }
     }
 }

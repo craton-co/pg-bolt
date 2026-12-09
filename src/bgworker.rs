@@ -703,9 +703,10 @@ fn execute_sql_with_effective_timeout(
     worker_cfg: &BoltConfig,
     sql: &str,
     timeout_ms: u64,
+    cancel_flag: Option<Arc<AtomicBool>>,
 ) -> PgBoltResult<crate::runtime::BoltExecutionResult> {
     let effective_timeout_ms = resolve_effective_timeout_ms(worker_cfg, timeout_ms);
-    runtime.execute_sql_with_timeout(sql, effective_timeout_ms)
+    runtime.execute_sql_with_timeout_and_cancel(sql, effective_timeout_ms, cancel_flag)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -749,22 +750,11 @@ fn dispatch_command(
             }
 
             #[cfg(feature = "pgrx")]
-            struct QueryCancelWatcherGuard {
-                done: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-                handle: Option<std::thread::JoinHandle<()>>,
-            }
+            struct QueryCancelResetGuard;
 
             #[cfg(feature = "pgrx")]
-            impl Drop for QueryCancelWatcherGuard {
+            impl Drop for QueryCancelResetGuard {
                 fn drop(&mut self) {
-                    let (lock, cvar) = &*self.done;
-                    if let Ok(mut finished) = lock.lock() {
-                        *finished = true;
-                        cvar.notify_all();
-                    }
-                    if let Some(h) = self.handle.take() {
-                        let _ = h.join();
-                    }
                     unsafe {
                         std::ptr::write_volatile(&raw mut pgrx::pg_sys::QueryCancelPending, 0);
                     }
@@ -772,41 +762,16 @@ fn dispatch_command(
             }
 
             #[cfg(feature = "pgrx")]
-            let _watcher_guard = cancel_flag.as_ref().map(|flag| {
-                let flag = Arc::clone(flag);
-                let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-                let done_clone = Arc::clone(&done);
-                let handle = std::thread::spawn(move || {
-                    let (lock, cvar) = &*done_clone;
-                    let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    while !*finished {
-                        if flag.load(Ordering::Acquire) {
-                            unsafe {
-                                std::ptr::write_volatile(
-                                    &raw mut pgrx::pg_sys::QueryCancelPending,
-                                    1,
-                                );
-                            }
-                            break;
-                        }
-                        let wait = cvar
-                            .wait_timeout(finished, Duration::from_millis(10))
-                            .unwrap_or_else(|e| e.into_inner());
-                        finished = wait.0;
-                    }
-                });
-                QueryCancelWatcherGuard {
-                    done,
-                    handle: Some(handle),
-                }
-            });
+            let _cancel_reset_guard = QueryCancelResetGuard;
 
             let slot_bytes = arena.slot_bytes();
-            let exec_res =
-                execute_sql_with_effective_timeout(runtime, worker_cfg, &sql, timeout_ms);
-
-            #[cfg(feature = "pgrx")]
-            drop(_watcher_guard);
+            let exec_res = execute_sql_with_effective_timeout(
+                runtime,
+                worker_cfg,
+                &sql,
+                timeout_ms,
+                cancel_flag,
+            );
 
             let resp = match exec_res.and_then(|res| {
                 let ipc_payload = record_batch_to_fast_ipc(&res.batch)?;
