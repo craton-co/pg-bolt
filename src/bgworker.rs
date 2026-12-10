@@ -21,9 +21,8 @@ use parking_lot::Mutex;
 use crate::error::{PgBoltError, PgBoltResult};
 use crate::guc::{current_config, BoltConfig};
 use crate::ipc::{
-    fast_ipc_to_record_batch, record_batch_to_fast_ipc, ChunkReassembler,
-    ChunkStreamCancelGuard, IpcChunkHeader, IpcCommand, IpcResponse, IpcRingConfig,
-    ResponseChunkStash, SharedMemoryArena,
+    fast_ipc_to_record_batch, record_batch_to_fast_ipc, ChunkReassembler, ChunkStreamCancelGuard,
+    IpcChunkHeader, IpcCommand, IpcResponse, IpcRingConfig, ResponseChunkStash, SharedMemoryArena,
 };
 use crate::runtime::BoltSessionRuntime;
 
