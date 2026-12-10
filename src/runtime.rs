@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 use std::sync::LazyLock;
 #[cfg(all(feature = "pgrx", not(feature = "cuda-stub")))]
 use std::sync::{Condvar, Mutex as StdMutex};
-#[cfg(any(not(feature = "cuda-stub"), feature = "pgrx", test))]
+#[cfg(any(not(feature = "cuda-stub"), test))]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -23,7 +23,7 @@ use craton_bolt::plan::{
 };
 #[cfg(feature = "cuda-stub")]
 use craton_bolt::plan::{format_logical, format_physical};
-#[cfg(any(not(feature = "cuda-stub"), feature = "pgrx", test))]
+#[cfg(any(not(feature = "cuda-stub"), test))]
 use craton_bolt::CancellationToken;
 use craton_bolt::{pool_stats, Engine, ExecutionTier, PoolStats, SqlSemantics};
 use parking_lot::{Mutex, MutexGuard};
@@ -37,9 +37,9 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-#[cfg(feature = "pgrx")]
+#[cfg(all(feature = "pgrx", not(feature = "cuda-stub")))]
 use std::sync::OnceLock;
-#[cfg(any(feature = "pgrx", test))]
+#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
 use std::sync::{Condvar, Mutex as StdMutex};
 
 use crate::error::{PgBoltError, PgBoltResult};
@@ -1052,25 +1052,25 @@ pub(crate) fn check_pg_cancel_pending() -> PgBoltResult<()> {
     Ok(())
 }
 
-#[cfg(any(feature = "pgrx", test))]
+#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
 struct CancelWatchJob {
     token: CancellationToken,
     cancel_flag: Option<Arc<AtomicBool>>,
 }
 
-#[cfg(any(feature = "pgrx", test))]
+#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
 struct CancelWatchState {
     active: Option<CancelWatchJob>,
 }
 
 /// Single persistent background thread that polls `pg_cancel_pending()` and any IPC
 /// `cancel_flag` at 10 ms intervals while a query is active, avoiding per-query thread spawns.
-#[cfg(any(feature = "pgrx", test))]
+#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
 struct PersistentCancelWatcher {
     state: Arc<(StdMutex<CancelWatchState>, Condvar)>,
 }
 
-#[cfg(any(feature = "pgrx", test))]
+#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
 impl PersistentCancelWatcher {
     fn new() -> Self {
         let state = Arc::new((
@@ -1138,7 +1138,7 @@ impl PersistentCancelWatcher {
     }
 }
 
-#[cfg(feature = "pgrx")]
+#[cfg(all(feature = "pgrx", not(feature = "cuda-stub")))]
 fn shared_cancel_watcher() -> &'static PersistentCancelWatcher {
     static WATCHER: OnceLock<PersistentCancelWatcher> = OnceLock::new();
     WATCHER.get_or_init(PersistentCancelWatcher::new)
