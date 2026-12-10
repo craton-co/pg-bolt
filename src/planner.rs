@@ -1635,7 +1635,11 @@ pub fn estimate_bolt_custom_scan_cost(
     if has_join {
         gpu_per_row += 0.0025;
     }
-    let sort_rows = if has_agg { (rows * 0.01).max(1.0) } else { rows };
+    let sort_rows = if has_agg {
+        (rows * 0.01).max(1.0)
+    } else {
+        rows
+    };
     let sort_cost = if has_sort && total_rows > 1 {
         sort_rows * sort_rows.log2().max(0.0) * 0.00025
     } else {

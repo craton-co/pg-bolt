@@ -92,16 +92,12 @@ fn fast_ipc_type_tag(dt: &DataType) -> Option<(u8, u8, i8, usize)> {
 }
 
 #[inline]
-fn fast_ipc_prim_bytes<T: arrow_array::types::ArrowPrimitiveType>(
-    col: &dyn Array,
-) -> &[u8] {
+fn fast_ipc_prim_bytes<T: arrow_array::types::ArrowPrimitiveType>(col: &dyn Array) -> &[u8] {
     let arr = col.as_primitive::<T>();
     let slice = arr.values().as_ref();
     // SAFETY: `T::Native` is plain-old-data (`ArrowNativeType`) with no padding invariants
     // when viewed as bytes, and `slice.len() * size_of::<T::Native>()` fits in `isize`.
-    unsafe {
-        std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice))
-    }
+    unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice)) }
 }
 
 /// Serializes an Arrow `RecordBatch` into a zero-FlatBuffers raw-buffer frame when all
@@ -130,7 +126,11 @@ pub fn record_batch_to_fast_ipc(batch: &RecordBatch) -> PgBoltResult<Vec<u8>> {
         }
         total_bytes = total_bytes
             .saturating_add(2 + name_len + 1 + 3 + 1)
-            .saturating_add(if col.null_count() > 0 { null_bytes_len } else { 0 })
+            .saturating_add(if col.null_count() > 0 {
+                null_bytes_len
+            } else {
+                0
+            })
             .saturating_add(num_rows.saturating_mul(elem_size));
     }
 
@@ -221,8 +221,7 @@ pub fn fast_ipc_to_record_batch(bytes: &[u8]) -> PgBoltResult<RecordBatch> {
     let mut arrays = Vec::with_capacity(num_cols);
 
     for _ in 0..num_cols {
-        let name_len =
-            u16::from_le_bytes(take(&mut pos, 2)?.try_into().expect("2 bytes")) as usize;
+        let name_len = u16::from_le_bytes(take(&mut pos, 2)?.try_into().expect("2 bytes")) as usize;
         let name = std::str::from_utf8(take(&mut pos, name_len)?)
             .map_err(|e| PgBoltError::Ipc(format!("invalid UTF-8 field name in fast IPC: {e}")))?
             .to_owned();
@@ -3984,9 +3983,11 @@ mod tests {
 
         // Fallback for non-primitive types (e.g., Utf8)
         let str_schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, false)]));
-        let str_batch =
-            RecordBatch::try_new(str_schema, vec![Arc::new(StringArray::from(vec!["a", "b"]))])
-                .unwrap();
+        let str_batch = RecordBatch::try_new(
+            str_schema,
+            vec![Arc::new(StringArray::from(vec!["a", "b"]))],
+        )
+        .unwrap();
         let str_bytes = record_batch_to_fast_ipc(&str_batch).unwrap();
         assert!(!str_bytes.starts_with(b"PGBF01\0\0"));
         assert_eq!(fast_ipc_to_record_batch(&str_bytes).unwrap(), str_batch);

@@ -9,7 +9,9 @@ use std::ops::ControlFlow;
 use std::sync::LazyLock;
 #[cfg(all(feature = "pgrx", not(feature = "cuda-stub")))]
 use std::sync::{Condvar, Mutex as StdMutex};
-use std::time::{Duration, Instant};
+#[cfg(any(not(feature = "cuda-stub"), feature = "pgrx", test))]
+use std::time::Duration;
+use std::time::Instant;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -21,9 +23,9 @@ use craton_bolt::plan::{
 };
 #[cfg(feature = "cuda-stub")]
 use craton_bolt::plan::{format_logical, format_physical};
-use craton_bolt::{
-    pool_stats, CancellationToken, Engine, ExecutionTier, PoolStats, SqlSemantics,
-};
+#[cfg(any(not(feature = "cuda-stub"), feature = "pgrx", test))]
+use craton_bolt::CancellationToken;
+use craton_bolt::{pool_stats, Engine, ExecutionTier, PoolStats, SqlSemantics};
 use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlparser::ast::{
@@ -34,9 +36,11 @@ use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex as StdMutex};
+use std::sync::Arc;
 #[cfg(feature = "pgrx")]
 use std::sync::OnceLock;
+#[cfg(any(feature = "pgrx", test))]
+use std::sync::{Condvar, Mutex as StdMutex};
 
 use crate::error::{PgBoltError, PgBoltResult};
 use crate::guc::{current_config, BoltConfig};
@@ -1048,21 +1052,25 @@ pub(crate) fn check_pg_cancel_pending() -> PgBoltResult<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "pgrx", test))]
 struct CancelWatchJob {
     token: CancellationToken,
     cancel_flag: Option<Arc<AtomicBool>>,
 }
 
+#[cfg(any(feature = "pgrx", test))]
 struct CancelWatchState {
     active: Option<CancelWatchJob>,
 }
 
 /// Single persistent background thread that polls `pg_cancel_pending()` and any IPC
 /// `cancel_flag` at 10 ms intervals while a query is active, avoiding per-query thread spawns.
+#[cfg(any(feature = "pgrx", test))]
 struct PersistentCancelWatcher {
     state: Arc<(StdMutex<CancelWatchState>, Condvar)>,
 }
 
+#[cfg(any(feature = "pgrx", test))]
 impl PersistentCancelWatcher {
     fn new() -> Self {
         let state = Arc::new((
@@ -1438,10 +1446,8 @@ impl BoltSessionRuntime {
         // Tighten zero-null columns to non-nullable so Bolt emits fast non-null PTX predicates
         // even for `CREATE TABLE ... AS SELECT` relations without explicit NOT NULL constraints.
         let num_cols_in = batch.num_columns();
-        let batch = crate::arrow_bridge::tighten_non_nullable_fields(
-            batch,
-            &vec![true; num_cols_in],
-        )?;
+        let batch =
+            crate::arrow_bridge::tighten_non_nullable_fields(batch, &vec![true; num_cols_in])?;
         let schema = batch.schema();
         let bolt_schema = arrow_schema_to_bolt(&schema)?;
         let num_rows = batch.num_rows();
@@ -1545,11 +1551,9 @@ impl BoltSessionRuntime {
                         .zip(expected_schema.fields().iter())
                         .all(|(df, ef)| df.name() == ef.name() && df.data_type() == ef.data_type());
                 if compatible {
-                    let any_new_nulls = delta
-                        .columns()
-                        .iter()
-                        .enumerate()
-                        .any(|(i, col)| !expected_schema.field(i).is_nullable() && col.null_count() > 0);
+                    let any_new_nulls = delta.columns().iter().enumerate().any(|(i, col)| {
+                        !expected_schema.field(i).is_nullable() && col.null_count() > 0
+                    });
                     if any_new_nulls {
                         let fields: Vec<arrow_schema::Field> = expected_schema
                             .fields()
@@ -1572,12 +1576,13 @@ impl BoltSessionRuntime {
                             })?;
                         widened_schema = Some(new_schema);
                     } else {
-                        delta = RecordBatch::try_new(expected_schema.clone(), delta.columns().to_vec())
-                            .map_err(|e| {
-                                PgBoltError::Bridge(format!(
+                        delta =
+                            RecordBatch::try_new(expected_schema.clone(), delta.columns().to_vec())
+                                .map_err(|e| {
+                                    PgBoltError::Bridge(format!(
                                     "delta batch schema alignment failed for `{bolt_name}`: {e}"
                                 ))
-                            })?;
+                                })?;
                     }
                 } else {
                     return Err(PgBoltError::Bridge(format!(
@@ -2854,16 +2859,27 @@ mod tests {
             let _lock = test_process_lock();
             let mut rt = BoltSessionRuntime::new().unwrap();
 
-            let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![
-                arrow_schema::Field::new("id", arrow_schema::DataType::Int32, true),
-            ]));
+            let schema =
+                std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+                    "id",
+                    arrow_schema::DataType::Int32,
+                    true,
+                )]));
             let initial = RecordBatch::try_new(
                 schema.clone(),
-                vec![std::sync::Arc::new(arrow_array::Int32Array::from(vec![1, 2, 3]))],
+                vec![std::sync::Arc::new(arrow_array::Int32Array::from(vec![
+                    1, 2, 3,
+                ]))],
             )
             .unwrap();
-            rt.register_batch("public.t_null", "t_null", initial).unwrap();
-            assert!(!rt.table_schemas.get("t_null").unwrap().field(0).is_nullable());
+            rt.register_batch("public.t_null", "t_null", initial)
+                .unwrap();
+            assert!(!rt
+                .table_schemas
+                .get("t_null")
+                .unwrap()
+                .field(0)
+                .is_nullable());
 
             let delta_with_null = RecordBatch::try_new(
                 schema,
@@ -2875,19 +2891,29 @@ mod tests {
             .unwrap();
             let updated = rt.append_delta_batch("t_null", delta_with_null).unwrap();
             assert_eq!(updated.num_rows, 5);
-            assert!(rt.table_schemas.get("t_null").unwrap().field(0).is_nullable());
+            assert!(rt
+                .table_schemas
+                .get("t_null")
+                .unwrap()
+                .field(0)
+                .is_nullable());
         }
 
         #[test]
         fn rewrite_cache_hits_and_invalidates_on_table_change() {
             let _lock = test_process_lock();
             let mut rt = BoltSessionRuntime::new().unwrap();
-            let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![
-                arrow_schema::Field::new("id", arrow_schema::DataType::Int32, false),
-            ]));
+            let schema =
+                std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+                    "id",
+                    arrow_schema::DataType::Int32,
+                    false,
+                )]));
             let batch = RecordBatch::try_new(
                 schema,
-                vec![std::sync::Arc::new(arrow_array::Int32Array::from(vec![1, 2]))],
+                vec![std::sync::Arc::new(arrow_array::Int32Array::from(vec![
+                    1, 2,
+                ]))],
             )
             .unwrap();
             rt.register_batch("public.sales", "sales", batch).unwrap();
