@@ -39,7 +39,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(all(feature = "pgrx", not(feature = "cuda-stub")))]
 use std::sync::OnceLock;
-#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
+#[cfg(any(
+    all(feature = "pgrx", not(feature = "cuda-stub")),
+    all(test, not(feature = "pgrx"))
+))]
 use std::sync::{Condvar, Mutex as StdMutex};
 
 use crate::error::{PgBoltError, PgBoltResult};
@@ -1052,25 +1055,37 @@ pub(crate) fn check_pg_cancel_pending() -> PgBoltResult<()> {
     Ok(())
 }
 
-#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
+#[cfg(any(
+    all(feature = "pgrx", not(feature = "cuda-stub")),
+    all(test, not(feature = "pgrx"))
+))]
 struct CancelWatchJob {
     token: CancellationToken,
     cancel_flag: Option<Arc<AtomicBool>>,
 }
 
-#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
+#[cfg(any(
+    all(feature = "pgrx", not(feature = "cuda-stub")),
+    all(test, not(feature = "pgrx"))
+))]
 struct CancelWatchState {
     active: Option<CancelWatchJob>,
 }
 
 /// Single persistent background thread that polls `pg_cancel_pending()` and any IPC
 /// `cancel_flag` at 10 ms intervals while a query is active, avoiding per-query thread spawns.
-#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
+#[cfg(any(
+    all(feature = "pgrx", not(feature = "cuda-stub")),
+    all(test, not(feature = "pgrx"))
+))]
 struct PersistentCancelWatcher {
     state: Arc<(StdMutex<CancelWatchState>, Condvar)>,
 }
 
-#[cfg(any(all(feature = "pgrx", not(feature = "cuda-stub")), test))]
+#[cfg(any(
+    all(feature = "pgrx", not(feature = "cuda-stub")),
+    all(test, not(feature = "pgrx"))
+))]
 impl PersistentCancelWatcher {
     fn new() -> Self {
         let state = Arc::new((
