@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 use std::sync::LazyLock;
 #[cfg(all(feature = "pgrx", not(feature = "cuda-stub")))]
 use std::sync::{Condvar, Mutex as StdMutex};
-#[cfg(any(not(feature = "cuda-stub"), test))]
+#[cfg(any(not(feature = "cuda-stub"), all(test, not(feature = "pgrx"))))]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -23,7 +23,7 @@ use craton_bolt::plan::{
 };
 #[cfg(feature = "cuda-stub")]
 use craton_bolt::plan::{format_logical, format_physical};
-#[cfg(any(not(feature = "cuda-stub"), test))]
+#[cfg(any(not(feature = "cuda-stub"), all(test, not(feature = "pgrx"))))]
 use craton_bolt::CancellationToken;
 use craton_bolt::{pool_stats, Engine, ExecutionTier, PoolStats, SqlSemantics};
 use parking_lot::{Mutex, MutexGuard};
