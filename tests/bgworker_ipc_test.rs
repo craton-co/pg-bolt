@@ -19,8 +19,9 @@ use pg_bolt::bgworker::BoltBgWorker;
 use pg_bolt::error::PgBoltError;
 use pg_bolt::guc::BoltConfig;
 use pg_bolt::ipc::{
-    ipc_stream_to_record_batch, minimal_tuples_to_record_batch, record_batch_to_ipc_stream,
-    record_batch_to_minimal_tuples, IpcCommand, IpcResponse, IpcRingConfig, SharedMemoryArena,
+    fast_ipc_to_record_batch, ipc_stream_to_record_batch, minimal_tuples_to_record_batch,
+    record_batch_to_fast_ipc, record_batch_to_ipc_stream, record_batch_to_minimal_tuples,
+    IpcCommand, IpcResponse, IpcRingConfig, SharedMemoryArena,
 };
 use pg_bolt::runtime::{test_process_lock, BoltRuntimeStatus, CachedTableMeta};
 
@@ -624,4 +625,190 @@ fn bgworker_streams_large_execute_sql_response_over_small_ipc_slots() {
     assert_eq!(out_ids.value(n - 1), (n - 1) as i32);
 
     worker.shutdown();
+}
+
+#[test]
+fn fast_ipc_roundtrip_all_numeric_date_and_zero_col_batches() {
+    use arrow_array::{
+        Date64Array, Float32Array, Int16Array, Int64Array, Int8Array, RecordBatchOptions,
+        UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+    };
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("c_i8", DataType::Int8, true),
+        Field::new("c_i16", DataType::Int16, true),
+        Field::new("c_i32", DataType::Int32, true),
+        Field::new("c_i64", DataType::Int64, true),
+        Field::new("c_u8", DataType::UInt8, true),
+        Field::new("c_u16", DataType::UInt16, true),
+        Field::new("c_u32", DataType::UInt32, true),
+        Field::new("c_u64", DataType::UInt64, true),
+        Field::new("c_f32", DataType::Float32, true),
+        Field::new("c_f64", DataType::Float64, true),
+        Field::new("c_dec", DataType::Decimal128(10, 2), true),
+        Field::new("c_d32", DataType::Date32, true),
+        Field::new("c_d64", DataType::Date64, true),
+    ]));
+    let dec = Decimal128Array::from(vec![Some(12345), None, Some(-99)])
+        .with_data_type(DataType::Decimal128(10, 2));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Int8Array::from(vec![Some(-1), None, Some(127)])),
+            Arc::new(Int16Array::from(vec![Some(-300), None, Some(300)])),
+            Arc::new(Int32Array::from(vec![Some(-10), None, Some(10)])),
+            Arc::new(Int64Array::from(vec![Some(-1000), None, Some(1000)])),
+            Arc::new(UInt8Array::from(vec![Some(1), None, Some(255)])),
+            Arc::new(UInt16Array::from(vec![Some(1), None, Some(65535)])),
+            Arc::new(UInt32Array::from(vec![Some(1), None, Some(100_000)])),
+            Arc::new(UInt64Array::from(vec![Some(1), None, Some(9_000_000_000)])),
+            Arc::new(Float32Array::from(vec![Some(1.25), None, Some(-3.5)])),
+            Arc::new(Float64Array::from(vec![Some(2.5), None, Some(-7.25)])),
+            Arc::new(dec),
+            Arc::new(Date32Array::from(vec![Some(0), None, Some(19_724)])),
+            Arc::new(Date64Array::from(vec![Some(0), None, Some(86_400_000)])),
+        ],
+    )
+    .expect("valid fast-ipc batch");
+
+    let encoded = record_batch_to_fast_ipc(&batch).expect("encode fast IPC");
+    let decoded = fast_ipc_to_record_batch(&encoded).expect("decode fast IPC");
+    assert_eq!(decoded, batch);
+
+    let mut trailing = encoded.clone();
+    trailing.push(0xAA);
+    assert!(fast_ipc_to_record_batch(&trailing).is_err());
+
+    let empty_schema = Arc::new(Schema::empty());
+    let zero_col = RecordBatch::try_new_with_options(
+        empty_schema,
+        vec![],
+        &RecordBatchOptions::new().with_row_count(Some(3)),
+    )
+    .expect("valid zero-column batch");
+    let zero_bytes = record_batch_to_fast_ipc(&zero_col).expect("encode zero-col fast IPC");
+    let zero_decoded = fast_ipc_to_record_batch(&zero_bytes).expect("decode zero-col fast IPC");
+    assert_eq!(zero_decoded.num_rows(), 3);
+    assert_eq!(zero_decoded.num_columns(), 0);
+}
+
+#[test]
+fn minimal_tuples_round_trip_all_numeric_binary_time_and_dict_types() {
+    use arrow_array::types::{Int16Type, Int8Type, UInt16Type, UInt32Type, UInt8Type};
+    use arrow_array::{
+        BinaryArray, Date64Array, Decimal256Array, Float32Array, Int16Array, Int64Array, Int8Array,
+        LargeBinaryArray, LargeStringArray, Time32MillisecondArray, Time32SecondArray,
+        Time64NanosecondArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+    };
+    use arrow_buffer::i256;
+
+    let mut d_i8 = StringDictionaryBuilder::<Int8Type>::new();
+    d_i8.append_value("a");
+    d_i8.append_null();
+    let mut d_i16 = StringDictionaryBuilder::<Int16Type>::new();
+    d_i16.append_value("b");
+    d_i16.append_value("c");
+    let mut d_u8 = StringDictionaryBuilder::<UInt8Type>::new();
+    d_u8.append_value("d");
+    d_u8.append_null();
+    let mut d_u16 = StringDictionaryBuilder::<UInt16Type>::new();
+    d_u16.append_value("e");
+    d_u16.append_value("f");
+    let mut d_u32 = StringDictionaryBuilder::<UInt32Type>::new();
+    d_u32.append_value("g");
+    d_u32.append_null();
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("i8", DataType::Int8, true),
+        Field::new("i16", DataType::Int16, true),
+        Field::new("i64", DataType::Int64, true),
+        Field::new("u8", DataType::UInt8, true),
+        Field::new("u16", DataType::UInt16, true),
+        Field::new("u32", DataType::UInt32, true),
+        Field::new("u64", DataType::UInt64, true),
+        Field::new("f32", DataType::Float32, true),
+        Field::new("d64", DataType::Date64, true),
+        Field::new("t32s", DataType::Time32(TimeUnit::Second), true),
+        Field::new("t32ms", DataType::Time32(TimeUnit::Millisecond), true),
+        Field::new("t64ns", DataType::Time64(TimeUnit::Nanosecond), true),
+        Field::new("bin", DataType::Binary, true),
+        Field::new("lbin", DataType::LargeBinary, true),
+        Field::new("lstr", DataType::LargeUtf8, true),
+        Field::new("dec128", DataType::Decimal128(38, 4), true),
+        Field::new(
+            "d_i8",
+            DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8)),
+            true,
+        ),
+        Field::new(
+            "d_i16",
+            DataType::Dictionary(Box::new(DataType::Int16), Box::new(DataType::Utf8)),
+            true,
+        ),
+        Field::new(
+            "d_u8",
+            DataType::Dictionary(Box::new(DataType::UInt8), Box::new(DataType::Utf8)),
+            true,
+        ),
+        Field::new(
+            "d_u16",
+            DataType::Dictionary(Box::new(DataType::UInt16), Box::new(DataType::Utf8)),
+            true,
+        ),
+        Field::new(
+            "d_u32",
+            DataType::Dictionary(Box::new(DataType::UInt32), Box::new(DataType::Utf8)),
+            true,
+        ),
+    ]));
+
+    let dec128 = Decimal128Array::from(vec![Some(123_456_789), None])
+        .with_data_type(DataType::Decimal128(38, 4));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int8Array::from(vec![Some(-5), None])),
+            Arc::new(Int16Array::from(vec![Some(-500), Some(500)])),
+            Arc::new(Int64Array::from(vec![Some(10_000), None])),
+            Arc::new(UInt8Array::from(vec![Some(7), None])),
+            Arc::new(UInt16Array::from(vec![Some(700), Some(800)])),
+            Arc::new(UInt32Array::from(vec![Some(70_000), None])),
+            Arc::new(UInt64Array::from(vec![Some(7_000_000), None])),
+            Arc::new(Float32Array::from(vec![Some(1.5), None])),
+            Arc::new(Date64Array::from(vec![Some(86_400_000), None])),
+            Arc::new(Time32SecondArray::from(vec![Some(3600), None])),
+            Arc::new(Time32MillisecondArray::from(vec![Some(1234), None])),
+            Arc::new(Time64NanosecondArray::from(vec![Some(999_999), None])),
+            Arc::new(BinaryArray::from(vec![Some(b"hi".as_slice()), None])),
+            Arc::new(LargeBinaryArray::from(vec![Some(b"big".as_slice()), None])),
+            Arc::new(LargeStringArray::from(vec![Some("large"), None])),
+            Arc::new(dec128),
+            Arc::new(d_i8.finish()),
+            Arc::new(d_i16.finish()),
+            Arc::new(d_u8.finish()),
+            Arc::new(d_u16.finish()),
+            Arc::new(d_u32.finish()),
+        ],
+    )
+    .expect("valid minimal tuple batch");
+
+    let tuples = record_batch_to_minimal_tuples(&batch).expect("encode minimal tuples");
+    assert_eq!(tuples.len(), 2);
+    let decoded =
+        minimal_tuples_to_record_batch(&tuples, schema.as_ref()).expect("decode minimal tuples");
+    assert_eq!(decoded.num_rows(), 2);
+    assert_eq!(decoded.num_columns(), 21);
+
+    let unsupported_schema = Arc::new(Schema::new(vec![Field::new(
+        "dec256",
+        DataType::Decimal256(50, 4),
+        true,
+    )]));
+    let dec256 = Decimal256Array::from(vec![Some(i256::from_i128(1))])
+        .with_data_type(DataType::Decimal256(50, 4));
+    let unsupported = RecordBatch::try_new(unsupported_schema, vec![Arc::new(dec256)]).unwrap();
+    assert!(matches!(
+        record_batch_to_minimal_tuples(&unsupported),
+        Err(PgBoltError::Ipc(_))
+    ));
 }

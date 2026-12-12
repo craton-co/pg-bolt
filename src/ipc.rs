@@ -3351,8 +3351,13 @@ pub mod pg_shmem {
     impl Drop for PgDsmSegment {
         fn drop(&mut self) {
             if !self.seg.is_null() {
-                // SAFETY: detaches DSM segment mapping from current process address space.
-                unsafe { pg_sys::dsm_detach(self.seg) };
+                // SAFETY: `dsm_backend_shutdown` detaches and frees all DSM segments during
+                // `shmem_exit`, so calling `dsm_detach` from a thread-local destructor after
+                // `proc_exit_inprogress` would dereference freed PostgreSQL DSM state.
+                if unsafe { !pg_sys::proc_exit_inprogress } {
+                    // SAFETY: detaches DSM segment mapping from current process address space.
+                    unsafe { pg_sys::dsm_detach(self.seg) };
+                }
                 self.seg = std::ptr::null_mut();
             }
         }
@@ -3377,11 +3382,36 @@ pub mod pg_shmem {
         false
     }
 
+    thread_local! {
+        static CACHED_BACKEND_DSM: std::cell::RefCell<Option<PgDsmSegment>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    static DSM_EXIT_HOOK_REGISTERED: std::sync::Once = std::sync::Once::new();
+
+    #[pgrx::prelude::pg_guard]
+    unsafe extern "C-unwind" fn release_cached_backend_dsm(_code: c_int, _arg: pg_sys::Datum) {
+        CACHED_BACKEND_DSM.with(|cell| {
+            let _ = cell.borrow_mut().take();
+        });
+    }
+
+    fn ensure_dsm_exit_hook() {
+        DSM_EXIT_HOOK_REGISTERED.call_once(|| {
+            // SAFETY: registered once per backend so `CACHED_BACKEND_DSM` detaches before
+            // PostgreSQL's `dsm_backend_shutdown()` frees all DSM segments.
+            unsafe {
+                pg_sys::before_shmem_exit(Some(release_cached_backend_dsm), pg_sys::Datum::from(0));
+            }
+        });
+    }
+
     /// Submits `cmd` over the PostgreSQL shared-memory ring using a DSM segment for payload transfer.
     pub fn shmem_submit_request(
         cmd: IpcCommand,
         timeout: Option<Duration>,
     ) -> PgBoltResult<IpcResponse> {
+        ensure_dsm_exit_hook();
         let ctrl = shmem_control().ok_or_else(|| {
             PgBoltError::Ipc("PostgreSQL shared memory control block not initialized".to_owned())
         })?;
@@ -3390,10 +3420,6 @@ pub mod pg_shmem {
 
         let encoded = cmd.encode_wire(slot_bytes)?;
 
-        thread_local! {
-            static CACHED_BACKEND_DSM: std::cell::RefCell<Option<PgDsmSegment>> =
-                const { std::cell::RefCell::new(None) };
-        }
         let mut dsm = CACHED_BACKEND_DSM
             .with(|cell| cell.borrow_mut().take())
             .filter(|seg| seg.size() >= slot_bytes)

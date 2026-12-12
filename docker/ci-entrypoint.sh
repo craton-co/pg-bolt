@@ -5,6 +5,8 @@ set -euo pipefail
 # Ensure USER and HOME are set for pgrx-tests
 export USER="${USER:-$(id -un)}"
 export HOME="${HOME:-/home/${USER}}"
+# Disable incremental compilation in CI to avoid rustc dep-graph cache corruption across toolchains/mounts
+export CARGO_INCREMENTAL=0
 
 # Ensure git doesn't complain about mounted workspace ownership
 git config --global --add safe.directory '*' >/dev/null 2>&1 || true
