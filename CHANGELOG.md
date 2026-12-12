@@ -4,6 +4,17 @@
 
 All notable changes to `pg_bolt` are documented in this file.
 
+## [0.3.0] - 2026-12-12
+
+### Changed
+- **Dependency & version bump**: Updated `pg_bolt` to `0.3.0` (`sql/pg_bolt--0.3.0.sql`, `sql/pg_bolt--0.2.2--0.3.0.sql`) and `craton-bolt` dependency to `0.14.0`.
+- **Zero-FlatBuffers IPC batch codec**: Added a raw-buffer batch codec for background worker IPC (`perf(ipc)`), raised the chunked load threshold to 1 GiB to avoid multi-batch fragmentation, and reused a single persistent cancel-watcher thread per worker.
+- **SQL rewrite caching**: Cached rewritten SQL per catalog ident epoch to skip repeated `sqlparser` work.
+
+### Fixed
+- **PG18 & CI stability**: Preserved PG18 group RTE and nullability tightening, tightened `cancel-watcher` `cfg` gating, updated `serde_json`/`pin-project-lite` for `cargo-deny`, and serialized `pgrx` tests in the Docker entrypoint to avoid shared bgworker races.
+- **Planner test coverage**: Added `CustomScan` eligibility verification across all 7 sales OLAP queries.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added
