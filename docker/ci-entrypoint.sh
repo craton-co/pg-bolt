@@ -63,7 +63,7 @@ if [ "${SKIP_PGRX}" != "1" ]; then
       cargo pgrx init "--${pg}" download
     fi
     cargo +stable clippy --no-default-features --features "${pg} cuda-stub" --all-targets -- -D warnings
-    cargo +stable pgrx test "${pg}" --no-default-features --features "${pg} cuda-stub pg_test"
+    cargo +stable pgrx test "${pg}" --no-default-features --features "${pg} cuda-stub pg_test" -- --test-threads=1
   done
 else
   echo ""
