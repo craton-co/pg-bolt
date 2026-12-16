@@ -4,6 +4,11 @@
 
 All notable changes to `pg_bolt` are documented in this file.
 
+## [0.3.1] - 2026-12-16
+
+### Changed
+- **Engine & version bump**: Updated `pg_bolt` to `0.3.1` (`sql/pg_bolt--0.3.1.sql`, `sql/pg_bolt--0.3.0--0.3.1.sql`) and `craton-bolt` dependency to `0.15.0` (narrow/dictionary VRAM column encodings, two-pass partitioned & radix-tiled GPU `GROUP BY`, `Decimal128` fusion, pipelined D2H/zero-copy passthrough, and JIT throughput improvements).
+
 ## [0.3.0] - 2026-12-12
 
 ### Changed
