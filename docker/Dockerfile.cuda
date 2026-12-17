@@ -20,7 +20,8 @@ ENV CUDA_HOME=/usr/local/cuda
 ENV CUDA_PATH=/usr/local/cuda
 ENV PATH=/root/.cargo/bin:/usr/lib/postgresql/${PG_MAJOR}/bin:${CUDA_HOME}/bin:${PATH}
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
+    && apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     ca-certificates \
     clang \
@@ -72,7 +73,8 @@ ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64
 ENV PGDATA=/var/lib/postgresql/${PG_MAJOR}/main
 ENV PATH=/usr/lib/postgresql/${PG_MAJOR}/bin:${CUDA_HOME}/bin:${PATH}
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
+    && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     gnupg \
