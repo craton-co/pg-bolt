@@ -4,6 +4,11 @@
 
 All notable changes to `pg_bolt` are documented in this file.
 
+## [0.3.2] - 2026-12-22
+
+### Changed
+- **Engine & version bump**: Updated `pg_bolt` to `0.3.2` and `craton-bolt` dependency to `0.16.0`.
+
 ## [0.3.1] - 2026-12-16
 
 ### Changed

@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "craton-bolt"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -1743,7 +1743,7 @@ dependencies = [
 
 [[package]]
 name = "pg_bolt"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arrow",
  "arrow-array",
